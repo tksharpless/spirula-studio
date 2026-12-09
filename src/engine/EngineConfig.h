@@ -125,6 +125,11 @@ struct OptimConfig {
     float quat_norm_reg_weight         = 0.0f;
     float dc_reg_weight                = 0.0f;
     float sh_reg_weight                = 0.0f;
+    // Opacity penalty past the cameras: 0 up to far_opacity_near, full at
+    // far_opacity_far, both in multiples of the cameras' spread.
+    float far_opacity_reg_weight       = 0.0f;
+    float far_opacity_near             = 2.0f;
+    float far_opacity_far              = 8.0f;
 
     // Soft on-screen size limit. The penalty enters the scale gradient
     // scaled by Adam's denominator, so it reads as the share of one full

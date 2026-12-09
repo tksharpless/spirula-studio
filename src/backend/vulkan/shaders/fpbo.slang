@@ -110,6 +110,7 @@ struct FpboParams {
     float4* depth_centers;
     int* depth_cameras;
     float* depth_angular_bound;
+    float4* far_clusters;  // far_opacity_weight's (far_count)
     float depth_lr, depth_angular_lr;
     uint has_depth, depth_photo, depth_relative, depth_has_bound;
     float lr_means;
@@ -144,6 +145,10 @@ struct FpboParams {
     uint32_t skip_unrendered_reg;
     uint32_t sb_base; // float3 coefficient of the first lobe in a row
     uint32_t surfel;  // per_splat_losses_bwd's
+    int32_t far_count;
+    float far_weight;
+    float far_near;
+    float far_far;
 };
 
 [ForceInline]
@@ -305,7 +310,9 @@ void fpbo(uint3 wg: SV_GroupID, uint tid: SV_GroupThreadID,
         float4 v_quat_t;
         per_splat_losses_bwd(s.scale, s.in_opacity, s.quat, v_losses,
                              v_scale_t, v_opac_t, v_quat_t,
-                             p.mcmc_opacity_reg_weight,
+                             p.mcmc_opacity_reg_weight + far_opacity_weight(
+                                 p.far_clusters, p.far_count, p.far_weight,
+                                 p.far_near, p.far_far, s.mean),
                              p.mcmc_scale_reg_weight, p.max_gauss_ratio,
                              p.scale_regularization_weight,
                              p.erank_reg_weight, p.erank_reg_weight_s3,

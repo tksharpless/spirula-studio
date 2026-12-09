@@ -9,6 +9,7 @@
 #include "engine/EngineState.h"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <variant>
 #include <vector>
@@ -395,6 +396,71 @@ void engine_clear_projective_depth() {
     pool.free(PoolSlot::EngProjectiveCenters);
 }
 
+void engine_clear_far_opacity() {
+    engine().far_clusters = DeviceVector<float4>();
+    engine().far_camera_spread = 0.0f;
+    DevicePool::global().free(PoolSlot::EngFarOpacityClusters);
+}
+
+static float _dist3(const float4& a, const float4& b) {
+    const float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// Farthest-point seeds over the camera centres, at most 64, each with the
+// radius of the cameras nearest it, so |x - c| - r never overstates the
+// distance from x to the nearest camera.
+static void _far_opacity_build(EngineState& s) {
+    const auto& cams = s.projective_centers_host;
+    const size_t n = cams.size();
+    float4 mid{0.0f, 0.0f, 0.0f, 0.0f};
+    for (const auto& c : cams) { mid.x += c.x; mid.y += c.y; mid.z += c.z; }
+    mid.x /= (float)n; mid.y /= (float)n; mid.z /= (float)n;
+    std::vector<float> r(n);
+    for (size_t i = 0; i < n; ++i) r[i] = _dist3(cams[i], mid);
+    std::nth_element(r.begin(), r.begin() + n / 2, r.end());
+    s.far_camera_spread = std::max(r[n / 2], 1e-6f);
+
+    std::vector<size_t> seeds{0};
+    std::vector<float> gap(n);
+    for (size_t i = 0; i < n; ++i) gap[i] = _dist3(cams[i], cams[0]);
+    while (seeds.size() < std::min<size_t>(n, 64)) {
+        const size_t f = size_t(std::max_element(gap.begin(), gap.end()) - gap.begin());
+        if (!(gap[f] > 0.0f)) break;
+        seeds.push_back(f);
+        for (size_t i = 0; i < n; ++i) gap[i] = std::min(gap[i], _dist3(cams[i], cams[f]));
+    }
+    std::vector<float4> clusters;
+    for (size_t j : seeds) clusters.push_back({cams[j].x, cams[j].y, cams[j].z, 0.0f});
+    for (const auto& c : cams) {
+        size_t best = 0;
+        float bd = _dist3(c, clusters[0]);
+        for (size_t j = 1; j < clusters.size(); ++j) {
+            const float d = _dist3(c, clusters[j]);
+            if (d < bd) { bd = d; best = j; }
+        }
+        clusters[best].w = std::max(clusters[best].w, bd);
+    }
+    s.far_clusters.resize(PoolSlot::EngFarOpacityClusters, (int64_t)clusters.size());
+    backend::memcpy_sync(s.far_clusters.data_ptr(), clusters.data(),
+        clusters.size() * sizeof(float4), backend::MemcpyKind::HostToDevice);
+}
+
+static void _far_opacity_arm(SplatVisitState& visit, const OptimConfig& cfg, int64_t N) {
+    auto& s = engine();
+    if (!(cfg.far_opacity_reg_weight > 0.0f) || N <= 0) return;
+    if (!s.far_clusters.data_ptr()) {
+        if (s.projective_centers_host.empty()) return;
+        _far_opacity_build(s);
+    }
+    const float spread = s.far_camera_spread;
+    visit.far_clusters = s.far_clusters.data_ptr();
+    visit.far_count = (int32_t)s.far_clusters.size();
+    visit.far_weight = cfg.far_opacity_reg_weight / (float)N;
+    visit.far_near = cfg.far_opacity_near * spread;
+    visit.far_far = std::max(cfg.far_opacity_far * spread, visit.far_near + 1e-3f * spread);
+}
+
 static ProjectiveDepthOptim projective_depth_state(const OptimConfig& cfg) {
     auto& s = engine();
     ProjectiveDepthOptim depth;
@@ -642,6 +708,7 @@ void engine_fused_proj_bwd_optim_step(int step, const OptimConfig& cfg) {
     SplatVisitState visit;
     visit.counters = engine().optim.visit_counters.data_ptr();
     visit.skip_unrendered_reg = cfg.reg_rendered_only;
+    _far_opacity_arm(visit, cfg, N);
 
     auto call_dispatch = [&](auto fn) {
         fn(
@@ -783,6 +850,7 @@ void engine_optim_step(int step, const OptimConfig& cfg) {
     SplatVisitState visit;
     visit.counters = engine().optim.visit_counters.data_ptr();
     visit.skip_unrendered_reg = cfg.reg_rendered_only;
+    _far_opacity_arm(visit, cfg, N);
 
     fused_optim_3dgs_geometry(
         N,

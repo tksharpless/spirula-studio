@@ -307,3 +307,4 @@ struct SplatStageTimer {
 void engine_prepare_projective_depth(const OptimConfig& cfg);
 void engine_observe_projective_depth();
 void engine_clear_projective_depth();
+void engine_clear_far_opacity();

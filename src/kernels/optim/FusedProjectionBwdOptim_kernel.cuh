@@ -384,7 +384,8 @@ __global__ void fused_projection_bwd_optimizer_3dgs_kernel
         splat_world.scale, splat_world.opacity, splat_world.quat,
         v_losses,
         &v_scale_t, &v_opac_t, &v_quat_t,
-        mcmc_opacity_reg_weight,
+        mcmc_opacity_reg_weight + far_opacity_weight(
+            visit, splat_world.mean.x, splat_world.mean.y, splat_world.mean.z),
         mcmc_scale_reg_weight,
         max_gauss_ratio,
         scale_regularization_weight,

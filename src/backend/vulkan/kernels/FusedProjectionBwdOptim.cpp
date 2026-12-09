@@ -27,6 +27,7 @@ struct FpboParams {
         nq_opacities_bounds, nq_dc_bounds;
     uint64_t radii, densify_score, steps, visit_counters;
     uint64_t depth_states, depth_information, depth_centers, depth_cameras, depth_angular_bound;
+    uint64_t far_clusters;
     float depth_lr, depth_angular_lr;
     uint32_t has_depth, depth_photo, depth_relative, depth_has_bound;
     float lr_means, lr_quats, lr_scales, lr_opacs, lr_features_dc,
@@ -45,8 +46,10 @@ struct FpboParams {
     uint32_t num_sh_buffer;
     uint32_t has_visit, skip_unrendered_reg;
     uint32_t sb_base, surfel;
+    int32_t far_count;
+    float far_weight, far_near, far_far;
 };
-static_assert(sizeof(FpboParams) == 53 * 8 + 21 * 4 + 17 * 4,
+static_assert(sizeof(FpboParams) == 54 * 8 + 24 * 4 + 18 * 4,
               "params layout must match the slang struct");
 
 using vkk::or_fallback;
@@ -206,6 +209,11 @@ void launch_fpbo_vk(
     p.visit_counters = or_fallback((uint64_t)visit.counters);
     p.has_visit = visit.counters ? 1u : 0u;
     p.skip_unrendered_reg = visit.skip_unrendered_reg ? 1u : 0u;
+    p.far_clusters = or_fallback((uint64_t)visit.far_clusters);
+    p.far_count = visit.far_clusters ? visit.far_count : 0;
+    p.far_weight = visit.far_weight;
+    p.far_near = visit.far_near;
+    p.far_far = visit.far_far;
     p.depth_states = vkk::or_fallback(depth.states);
     p.depth_information = vkk::or_fallback(depth.information);
     p.depth_centers = vkk::or_fallback(depth.centers);

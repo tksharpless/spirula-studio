@@ -401,6 +401,13 @@ int main(int argc, char** argv) {
         SplatVisitState visit;
         visit.counters = d_visit;
         visit.skip_unrendered_reg = cfg.per_splat_steps;
+        // The far opacity penalty, ramping across the splats' 2 to 12 from z = -4.
+        float* d_far = upload(std::vector<float>{0.f, 0.f, -4.f, 0.5f, 3.f, 0.f, -4.f, 1.f});
+        visit.far_clusters = (const float4*)d_far;
+        visit.far_count = 2;
+        visit.far_weight = 0.02f / (float)N;
+        visit.far_near = 3.f;
+        visit.far_far = 9.f;
 
         ProjectiveDepthOptim depth;
         float* depth_rows = nullptr;
@@ -507,6 +514,7 @@ int main(int argc, char** argv) {
         if (cfg.densify)
             readback_f(acc_f, d_ds, N);
         readback_i(acc_c, (const int32_t*)d_visit, N);
+        backend::device_free(d_far);
         if (cfg.surfel) surfel_ranges.push_back({floats_before, acc_f.size()});
     }
 

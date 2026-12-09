@@ -213,6 +213,13 @@ int main(int argc, char** argv) {
         SplatVisitState visit;
         visit.counters = d_visit;
         visit.skip_unrendered_reg = c.zero_grad;
+        // The far opacity penalty, ramping across the means' 0 to 3.5.
+        float* d_far = upload(std::vector<float>{0.f, 0.f, 0.f, 0.f, 1.f, 1.f, 0.f, 0.5f});
+        visit.far_clusters = (const float4*)d_far;
+        visit.far_count = 2;
+        visit.far_weight = 0.02f / (float)N;
+        visit.far_near = 0.5f;
+        visit.far_far = 2.5f;
 
         // Two steps so the quantized configs decode self-written state.
         for (int step_i = 0; step_i < (c.nq ? 2 : 1); step_i++) {
@@ -259,6 +266,7 @@ int main(int argc, char** argv) {
         }
         if (c.zero_grad && !c.gq) readback_f(acc, d_v_means, 3 * N);
         readback_i(codes, (const int32_t*)d_visit, N);
+        backend::device_free(d_far);
         if (c.surfel) surfel_ranges.push_back({floats_before, acc.size()});
     }
 

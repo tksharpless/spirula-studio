@@ -103,6 +103,30 @@ under a draw, ignores the bilateral grid, and needs the fused appearance chain
 on Vulkan (`appearance_chain.slang`, `_app_clear_grad`).
 `appearance_parity check` compares it with the forward.
 
+## Opacity far from the cameras
+
+Outdoors, splats far beyond the geometry the cameras can resolve tend to grow
+into large faint haze that stands in front of the sky and distant buildings,
+doing the skybox's job. `far_opacity_reg` raises the per-splat opacity penalty
+with distance: the opacity_reg weight gains far_opacity_reg * w(d) / N, where
+d bounds from below the distance to the nearest camera and w is a smoothstep
+from 0 at `far_opacity_near` to 1 at `far_opacity_far`, both in multiples of
+the cameras' median distance from their centroid. A distant splat then keeps
+its opacity only if the photo's detail pays for it; plain sky and haze fade to
+the background. It goes through Adam with the other per-splat terms, so it is
+weighed against each splat's own data gradient, and it is constant over the
+run, unlike opacity_reg's decay. Indoors almost every splat lies within
+far_opacity_near, so it does nothing there.
+
+The engine builds the camera clusters once per dataset
+(`_far_opacity_build` in `EngineOptim.cpp`): up to 64 farthest-point seeds
+over the camera centres, each with the radius of the cameras nearest it, so
+min(|x - c| - r) never overstates the distance. They ride in
+`SplatVisitState` to all four optimizer kernels; `far_opacity_weight` is in
+`core/SplatVisitState.h` and `backend/vulkan/shaders/visit.slang`.
+`far_opacity_reg_test` checks it against opacity_reg on one backend;
+`fpbo_parity` and `optimgeo_parity` cover it across the two.
+
 ## Checkpoints and the viewer
 
 The delta is `eng.bg_sky.cube_delta`, its Adam moments `cube_g1`/`cube_g2`,

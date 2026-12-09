@@ -72,6 +72,7 @@ void engine_setup_data_manager(
     engine().optim.projective_center_id = engine().optim.projective_step_center_id = -1;
     engine().optim.projective_step_one_center = engine().optim.projective_step_photometric = false;
     engine().projective_centers_host = std::move(centers);
+    engine_clear_far_opacity();
 
     engine().dm = std::make_unique<DataManager>(
         std::move(cfg), std::move(camera_models), std::move(camera_distortions),

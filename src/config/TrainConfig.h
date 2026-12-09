@@ -323,6 +323,9 @@ inline bool train_choice_valid(const std::string& value, const char* choices) {
                                                                              \
     /* ==== shape -- keeping individual splats compact and well behaved ==== */ \
     X(float, opacity_reg, 0.01f, "shape", "basic", "")                      \
+    X(float, far_opacity_reg, 0.0f, "shape", "advanced", "")                 \
+    X(float, far_opacity_near, 2.0f, "shape", "expert", "")                  \
+    X(float, far_opacity_far, 8.0f, "shape", "expert", "")                   \
     X(bool, reg_rendered_only, true, "shape", "advanced", "")                \
     X(float, scale_reg, 0.01f, "shape", "basic", "")                         \
     X(float, opacity_reg_decay_power, 1.0f, "shape", "expert", "")           \

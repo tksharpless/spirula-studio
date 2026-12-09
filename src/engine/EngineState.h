@@ -746,6 +746,10 @@ struct EngineState {
     DeviceVector<float> projective_information;
     DeviceVector<float> projective_angular_bound;
     std::vector<float4> projective_centers_host;
+    // Camera clusters (centre, radius) for the far opacity penalty, and the
+    // cameras' median distance from their centroid, which scales its range.
+    DeviceVector<float4> far_clusters;
+    float far_camera_spread = 0.0f;
     // Top-level scalars + flags shared across sections.
     std::string primitive;
     int64_t cur_num_splats = 0;

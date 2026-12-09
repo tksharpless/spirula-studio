@@ -91,6 +91,7 @@ struct OptimGeoParams {
     float4* depth_centers;
     int* depth_cameras;
     float* depth_angular_bound;
+    float4* far_clusters;  // far_opacity_weight's (far_count)
     float depth_lr, depth_angular_lr;
     uint has_depth, depth_photo, depth_relative, depth_has_bound;
     float lr_means;
@@ -120,6 +121,10 @@ struct OptimGeoParams {
     uint32_t skip_unrendered_reg;
     uint32_t has_auxiliary_opacities;
     uint32_t surfel;  // per_splat_losses_bwd's
+    int32_t far_count;
+    float far_weight;
+    float far_near;
+    float far_far;
     uint32_t _pad0;
 };
 
@@ -196,8 +201,12 @@ void fused_optim_3dgs_geometry(uint3 wg: SV_GroupID,
         float3 v_scale;
         float v_opac;
         float4 v_quat;
+        const float3 far_mean = float3(p.means[3 * gid], p.means[3 * gid + 1],
+                                       p.means[3 * gid + 2]);
         per_splat_losses_bwd(scale, opac, quat, v_losses, v_scale, v_opac,
-                             v_quat, p.mcmc_opacity_reg_weight,
+                             v_quat, p.mcmc_opacity_reg_weight + far_opacity_weight(
+                                 p.far_clusters, p.far_count, p.far_weight,
+                                 p.far_near, p.far_far, far_mean),
                              p.mcmc_scale_reg_weight, p.max_gauss_ratio,
                              p.scale_regularization_weight,
                              p.erank_reg_weight, p.erank_reg_weight_s3,

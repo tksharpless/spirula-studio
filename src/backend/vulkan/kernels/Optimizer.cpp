@@ -432,6 +432,7 @@ struct OptimGeoParams {
     uint64_t nq_means_bounds, nq_quats_bounds, nq_scales_bounds,
         nq_opacities_bounds, nq_dc_bounds;
     uint64_t depth_states, depth_information, depth_centers, depth_cameras, depth_angular_bound;
+    uint64_t far_clusters;
     float depth_lr, depth_angular_lr;
     uint32_t has_depth, depth_photo, depth_relative, depth_has_bound;
     float lr_means, lr_quats, lr_scales, lr_opacs, lr_features_dc;
@@ -444,9 +445,12 @@ struct OptimGeoParams {
     uint32_t has_steps, has_densify_score, numel, wgs_per_row, has_visit,
         skip_unrendered_reg;
     uint32_t has_auxiliary_opacities;
-    uint32_t surfel, _pad0;
+    uint32_t surfel;
+    int32_t far_count;
+    float far_weight, far_near, far_far;
+    uint32_t _pad0;
 };
-static_assert(sizeof(OptimGeoParams) == 48 * 8 + 34 * 4,
+static_assert(sizeof(OptimGeoParams) == 49 * 8 + 38 * 4,
               "params layout must match the slang struct");
 
 int64_t tv_numel(const TorchTensorView& tv) {
@@ -647,6 +651,11 @@ void fused_optim_3dgs_geometry(
     p.visit_counters = vkk::or_fallback(visit.counters);
     p.has_visit = visit.counters ? 1u : 0u;
     p.skip_unrendered_reg = visit.skip_unrendered_reg ? 1u : 0u;
+    p.far_clusters = vkk::or_fallback(visit.far_clusters);
+    p.far_count = visit.far_clusters ? visit.far_count : 0;
+    p.far_weight = visit.far_weight;
+    p.far_near = visit.far_near;
+    p.far_far = visit.far_far;
     p.depth_states = vkk::or_fallback(depth.states);
     p.depth_information = vkk::or_fallback(depth.information);
     p.depth_centers = vkk::or_fallback(depth.centers);

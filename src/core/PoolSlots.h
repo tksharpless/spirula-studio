@@ -130,6 +130,7 @@ enum class SaveClass : uint8_t {
   X(EngProjectiveInformation, "eng.projective_information", Splat, Resume) \
   X(EngProjectiveAngularBound, "eng.projective_angular_bound", Splat, Never) \
   X(EngProjectiveCenters, "eng.projective_centers", Other, Never) \
+  X(EngFarOpacityClusters, "eng.far_opacity_clusters", Other, Never) \
   X(EngMaxWeight                   , "eng.max_weight",                    Splat    , Never) \
   X(EngDensifyWorldGradScore       , "eng.densify.world_grad_score",      Splat    , Never) \
   X(EngDensifySampleScore          , "eng.densify.sample_score",          Splat    , Never) \
