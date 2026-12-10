@@ -130,6 +130,17 @@ struct OptimConfig {
     float far_opacity_reg_weight       = 0.0f;
     float far_opacity_near             = 2.0f;
     float far_opacity_far              = 8.0f;
+    // Opacity penalty on splats a background could stand in for: blur over
+    // parallax from bg_class_lo (none) to bg_class_hi (full), within
+    // [bg_class_start, bg_class_stop) steps, stop 0 = never.
+    float bg_class_reg_weight          = 0.0f;
+    float bg_class_lo                  = 0.05f;
+    float bg_class_hi                  = 0.2f;
+    float bg_class_footprint_deg       = 3.0f;
+    int   bg_class_start               = 0;
+    int   bg_class_stop                = 0;
+    float bg_sweet_scale               = 1.25f;
+    float bg_sweet_margin              = 0.1f;
 
     // Soft on-screen size limit. The penalty enters the scale gradient
     // scaled by Adam's denominator, so it reads as the share of one full

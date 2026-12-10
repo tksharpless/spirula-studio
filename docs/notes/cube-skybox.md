@@ -127,6 +127,23 @@ min(|x - c| - r) never overstates the distance. They ride in
 `far_opacity_reg_test` checks it against opacity_reg on one backend;
 `fpbo_parity` and `optimgeo_parity` cover it across the two.
 
+## The background class
+
+Distance alone thins the wrong splats outdoors: small sharp distant ones
+(branches) fade first, while large haze earns its keep. `bg_class_reg`
+measures what a background can stand in for instead. The viewing volume is
+the camera hull scaled by `bg_sweet_scale` about the centroid, plus
+`bg_sweet_margin` times the 60th-percentile distance from a splat to its
+nearest camera, covered by up to 64 balls (`_bg_class_build`, once per
+dataset). Seen from a splat, the balls span its parallax; its long axis's
+FWHM over its distance from the centroid is its blur. Where blur / parallax
+passes `bg_class_lo` the opacity_reg weight gains a smoothstep up to
+bg_class_reg / N at `bg_class_hi`, times (blur / footprint)^2 capped at 16,
+so a splat pays roughly per pixel it covers. Splats inside a ball, or with
+parallax of 60 degrees or more, are never penalized. `bg_class_start` and
+`bg_class_stop` bound it in steps. `bg_class_weight` sits beside
+`far_opacity_weight`; the same tests cover it.
+
 ## Checkpoints and the viewer
 
 The delta is `eng.bg_sky.cube_delta`, its Adam moments `cube_g1`/`cube_g2`,

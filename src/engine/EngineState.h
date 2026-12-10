@@ -750,6 +750,10 @@ struct EngineState {
     // cameras' median distance from their centroid, which scales its range.
     DeviceVector<float4> far_clusters;
     float far_camera_spread = 0.0f;
+    // The background class's bubbles (centre, radius) filling the viewing
+    // volume, and the cameras' centroid it measures blur from.
+    DeviceVector<float4> bg_bubbles;
+    float bg_c0[3] = {0.0f, 0.0f, 0.0f};
     // Top-level scalars + flags shared across sections.
     std::string primitive;
     int64_t cur_num_splats = 0;

@@ -187,8 +187,8 @@ __global__ void fused_optim_3dgs_geometry_kernel(
         SlangPerSplatLosses::per_splat_losses_bwd(
             scale, opac, quat, v_losses,
             &v_scale, &v_opac, &v_quat,
-            mcmc_opacity_reg_weight + far_opacity_weight(
-                visit, means[idx].x, means[idx].y, means[idx].z),
+            mcmc_opacity_reg_weight + bg_opacity_weight(
+                visit, means[idx].x, means[idx].y, means[idx].z, scale.x, scale.y, scale.z),
             mcmc_scale_reg_weight,
             max_gauss_ratio,
             scale_regularization_weight,

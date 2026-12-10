@@ -111,6 +111,7 @@ struct FpboParams {
     int* depth_cameras;
     float* depth_angular_bound;
     float4* far_clusters;  // far_opacity_weight's (far_count)
+    float4* bg_bubbles;    // bg_class_weight's (bg_count)
     float depth_lr, depth_angular_lr;
     uint has_depth, depth_photo, depth_relative, depth_has_bound;
     float lr_means;
@@ -149,6 +150,11 @@ struct FpboParams {
     float far_weight;
     float far_near;
     float far_far;
+    int32_t bg_count;
+    float bg_weight;
+    float bg_cx, bg_cy, bg_cz;
+    float bg_lo, bg_hi, bg_near, bg_fp_ref;
+    uint32_t _pad0;
 };
 
 [ForceInline]
@@ -312,7 +318,10 @@ void fpbo(uint3 wg: SV_GroupID, uint tid: SV_GroupThreadID,
                              v_scale_t, v_opac_t, v_quat_t,
                              p.mcmc_opacity_reg_weight + far_opacity_weight(
                                  p.far_clusters, p.far_count, p.far_weight,
-                                 p.far_near, p.far_far, s.mean),
+                                 p.far_near, p.far_far, s.mean) + bg_class_weight(
+                                 p.bg_bubbles, p.bg_count, p.bg_weight,
+                                 float3(p.bg_cx, p.bg_cy, p.bg_cz), p.bg_lo, p.bg_hi,
+                                 p.bg_near, p.bg_fp_ref, s.mean, s.scale),
                              p.mcmc_scale_reg_weight, p.max_gauss_ratio,
                              p.scale_regularization_weight,
                              p.erank_reg_weight, p.erank_reg_weight_s3,

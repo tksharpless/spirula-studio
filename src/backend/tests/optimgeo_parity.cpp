@@ -220,6 +220,13 @@ int main(int argc, char** argv) {
         visit.far_weight = 0.02f / (float)N;
         visit.far_near = 0.5f;
         visit.far_far = 2.5f;
+        // Background class: small bubbles, so the means mix detail and blur.
+        float* d_bg = upload(std::vector<float>{0.f, 0.f, 0.f, 0.2f, 0.5f, 0.5f, 0.f, 0.15f});
+        visit.bg_bubbles = (const float4*)d_bg;
+        visit.bg_count = 2;
+        visit.bg_weight = 0.02f / (float)N;
+        visit.bg_cx = 0.25f; visit.bg_cy = 0.25f; visit.bg_cz = 0.f;
+        visit.bg_fp_ref = 0.05f;
 
         // Two steps so the quantized configs decode self-written state.
         for (int step_i = 0; step_i < (c.nq ? 2 : 1); step_i++) {
@@ -267,6 +274,7 @@ int main(int argc, char** argv) {
         if (c.zero_grad && !c.gq) readback_f(acc, d_v_means, 3 * N);
         readback_i(codes, (const int32_t*)d_visit, N);
         backend::device_free(d_far);
+        backend::device_free(d_bg);
         if (c.surfel) surfel_ranges.push_back({floats_before, acc.size()});
     }
 

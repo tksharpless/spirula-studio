@@ -24,6 +24,12 @@ struct SplatVisitState {
     const float4* far_clusters = nullptr;
     int32_t   far_count  = 0;
     float     far_weight = 0.0f, far_near = 0.0f, far_far = 1.0f;
+    // Background class: bubbles (centre, radius) filling the viewing volume,
+    // null = off. bg_near is the parallax (rad) from which a splat counts as near.
+    const float4* bg_bubbles = nullptr;
+    int32_t   bg_count  = 0;
+    float     bg_weight = 0.0f, bg_cx = 0.0f, bg_cy = 0.0f, bg_cz = 0.0f;
+    float     bg_lo = 0.05f, bg_hi = 0.2f, bg_near = 1.0472f, bg_fp_ref = 0.0f;
 };
 
 // The far penalty's opacity weight at `mean`. min(|x - c| - r) bounds the
@@ -40,6 +46,41 @@ SS_VISIT_FN float far_opacity_weight(const SplatVisitState& v, float x, float y,
     float t = (d - v.far_near) / (v.far_far - v.far_near);
     t = fminf(fmaxf(t, 0.0f), 1.0f);
     return v.far_weight * t * t * (3.0f - 2.0f * t);
+}
+
+// The background class's opacity weight. Parallax is the angle the bubbles
+// span seen from the splat; blur is its long axis's FWHM over its distance
+// from (bg_cx, bg_cy, bg_cz). Mirrored in visit.slang.
+SS_VISIT_FN float bg_class_weight(const SplatVisitState& v, float x, float y, float z,
+                                  float max_log_scale) {
+    if (v.bg_count <= 0) return 0.0f;
+    const float dx = v.bg_cx - x, dy = v.bg_cy - y, dz = v.bg_cz - z;
+    const float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (!(dist > 1e-6f)) return 0.0f;
+    float amax = 0.0f;
+    for (int32_t k = 0; k < v.bg_count; ++k) {
+        const float4 c = v.bg_bubbles[k];
+        const float bx = c.x - x, by = c.y - y, bz = c.z - z;
+        const float dk = sqrtf(bx * bx + by * by + bz * bz);
+        if (dk <= c.w) return 0.0f;
+        const float cs = fminf(fmaxf((bx * dx + by * dy + bz * dz) / (dk * dist), -1.0f), 1.0f);
+        amax = fmaxf(amax, acosf(cs) + asinf(fminf(c.w / dk, 1.0f)));
+    }
+    const float par = fminf(2.0f * amax, 3.14159265f);
+    if (par >= v.bg_near) return 0.0f;
+    const float blur = 2.35f * expf(max_log_scale) / dist;
+    float t = (blur / par - v.bg_lo) / (v.bg_hi - v.bg_lo);
+    t = fminf(fmaxf(t, 0.0f), 1.0f);
+    float fp = 1.0f;
+    if (v.bg_fp_ref > 0.0f) fp = fminf((blur / v.bg_fp_ref) * (blur / v.bg_fp_ref), 16.0f);
+    return v.bg_weight * t * t * (3.0f - 2.0f * t) * fp;
+}
+
+// Both background-driven opacity terms, added to opacity_reg's weight.
+SS_VISIT_FN float bg_opacity_weight(const SplatVisitState& v, float x, float y, float z,
+                                    float sx, float sy, float sz) {
+    return far_opacity_weight(v, x, y, z) +
+           bg_class_weight(v, x, y, z, fmaxf(sx, fmaxf(sy, sz)));
 }
 
 SS_VISIT_FN uint32_t visit_step(uint32_t c, bool rendered) {

@@ -408,6 +408,13 @@ int main(int argc, char** argv) {
         visit.far_weight = 0.02f / (float)N;
         visit.far_near = 3.f;
         visit.far_far = 9.f;
+        // Background class: bubbles near the cameras, so the means mix detail and blur.
+        float* d_bg = upload(std::vector<float>{0.f, 0.f, -4.f, 0.6f, 1.f, 0.f, -3.f, 0.4f});
+        visit.bg_bubbles = (const float4*)d_bg;
+        visit.bg_count = 2;
+        visit.bg_weight = 0.02f / (float)N;
+        visit.bg_cx = 0.5f; visit.bg_cy = 0.f; visit.bg_cz = -3.5f;
+        visit.bg_fp_ref = 0.05f;
 
         ProjectiveDepthOptim depth;
         float* depth_rows = nullptr;
@@ -515,6 +522,7 @@ int main(int argc, char** argv) {
             readback_f(acc_f, d_ds, N);
         readback_i(acc_c, (const int32_t*)d_visit, N);
         backend::device_free(d_far);
+        backend::device_free(d_bg);
         if (cfg.surfel) surfel_ranges.push_back({floats_before, acc_f.size()});
     }
 

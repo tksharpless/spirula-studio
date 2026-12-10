@@ -838,6 +838,14 @@ EngineStepConfig build_step_config(const TrainConfig& c, const RunState& st, int
     cfg.optim.far_opacity_reg_weight      = c.far_opacity_reg;
     cfg.optim.far_opacity_near            = c.far_opacity_near;
     cfg.optim.far_opacity_far             = c.far_opacity_far;
+    cfg.optim.bg_class_reg_weight         = c.bg_class_reg;
+    cfg.optim.bg_class_lo                 = c.bg_class_lo;
+    cfg.optim.bg_class_hi                 = c.bg_class_hi;
+    cfg.optim.bg_class_footprint_deg      = c.bg_class_footprint;
+    cfg.optim.bg_class_start              = c.bg_class_start;
+    cfg.optim.bg_class_stop               = c.bg_class_stop;
+    cfg.optim.bg_sweet_scale              = c.bg_sweet_scale;
+    cfg.optim.bg_sweet_margin             = c.bg_sweet_margin;
     cfg.optim.max_screen_size             = c.max_screen_size;
     cfg.optim.max_screen_size_penalty     = c.max_screen_size_penalty;
     cfg.optim.use_scale_agnostic_mean     = c.use_scale_agnostic_mean;

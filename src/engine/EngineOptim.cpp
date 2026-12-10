@@ -9,6 +9,7 @@
 #include "engine/EngineState.h"
 
 #include <algorithm>
+#include <random>
 #include <cmath>
 #include <stdexcept>
 #include <variant>
@@ -400,6 +401,8 @@ void engine_clear_far_opacity() {
     engine().far_clusters = DeviceVector<float4>();
     engine().far_camera_spread = 0.0f;
     DevicePool::global().free(PoolSlot::EngFarOpacityClusters);
+    engine().bg_bubbles = DeviceVector<float4>();
+    DevicePool::global().free(PoolSlot::EngBgClassBubbles);
 }
 
 static float _dist3(const float4& a, const float4& b) {
@@ -459,6 +462,136 @@ static void _far_opacity_arm(SplatVisitState& visit, const OptimConfig& cfg, int
     visit.far_weight = cfg.far_opacity_reg_weight / (float)N;
     visit.far_near = cfg.far_opacity_near * spread;
     visit.far_far = std::max(cfg.far_opacity_far * spread, visit.far_near + 1e-3f * spread);
+}
+
+// The viewing volume: the camera hull (as 256 support planes) scaled about
+// the centroid, grown by a margin from the splats' depth past the cameras,
+// then covered greedily by at most 64 maximal balls.
+static void _bg_class_build(EngineState& s, const OptimConfig& cfg) {
+    const auto& cams = s.projective_centers_host;
+    const size_t n = cams.size();
+    float c0[3] = {0.0f, 0.0f, 0.0f};
+    for (const auto& c : cams) { c0[0] += c.x; c0[1] += c.y; c0[2] += c.z; }
+    for (float& v : c0) v /= (float)n;
+
+    // Margin: a share of the 60th-percentile distance from a splat to its
+    // nearest camera, over a sample of the splats (the SfM points at step 0).
+    const int64_t N = s.world.means.size();
+    std::vector<float3> means((size_t)N);
+    backend::memcpy_sync(means.data(), s.world.means.data_ptr(), N * sizeof(float3),
+                         backend::MemcpyKind::DeviceToHost);
+    std::vector<float> depth;
+    const int64_t stride = std::max<int64_t>(1, N / 20000);
+    for (int64_t i = 0; i < N; i += stride) {
+        float best = 3.0e38f;
+        for (const auto& c : cams) {
+            const float dx = means[i].x - c.x, dy = means[i].y - c.y, dz = means[i].z - c.z;
+            best = std::min(best, dx * dx + dy * dy + dz * dz);
+        }
+        depth.push_back(std::sqrt(best));
+    }
+    if (depth.empty()) return;
+    std::nth_element(depth.begin(), depth.begin() + depth.size() * 6 / 10, depth.end());
+    const float margin = cfg.bg_sweet_margin * depth[depth.size() * 6 / 10];
+    const float scale = std::max(cfg.bg_sweet_scale, 1.0f);
+
+    std::vector<float3> dirs(256);
+    std::vector<float> support(dirs.size());
+    for (size_t k = 0; k < dirs.size(); ++k) {
+        const float z = 1.0f - 2.0f * ((float)k + 0.5f) / (float)dirs.size();
+        const float r = std::sqrt(std::max(0.0f, 1.0f - z * z)), a = 2.39996323f * (float)k;
+        dirs[k] = {r * std::cos(a), r * std::sin(a), z};
+        float h = -3.0e38f;
+        for (const auto& c : cams) h = std::max(h, dirs[k].x * c.x + dirs[k].y * c.y + dirs[k].z * c.z);
+        const float hc = dirs[k].x * c0[0] + dirs[k].y * c0[1] + dirs[k].z * c0[2];
+        support[k] = hc + scale * (h - hc);
+    }
+    auto sdist = [&](float x, float y, float z) {
+        float d = -3.0e38f;
+        for (size_t k = 0; k < dirs.size(); ++k)
+            d = std::max(d, dirs[k].x * x + dirs[k].y * y + dirs[k].z * z - support[k]);
+        return d;
+    };
+
+    // Candidates: the cameras and random averages of 2 to 4 of them, all inside the hull.
+    std::mt19937 rng(9001u);
+    std::uniform_real_distribution<float> uni(0.0f, 1.0f);
+    std::vector<float4> cand;
+    for (const auto& c : cams) cand.push_back({c.x, c.y, c.z, 0.0f});
+    for (int m = 2; m <= 4; ++m)
+        for (int i = 0; i < 1024; ++i) {
+            float w[4], ws = 0.0f, p[3] = {0.0f, 0.0f, 0.0f};
+            for (int j = 0; j < m; ++j) { w[j] = -std::log(std::max(uni(rng), 1e-7f)); ws += w[j]; }
+            for (int j = 0; j < m; ++j) {
+                const auto& c = cams[rng() % n];
+                p[0] += w[j] / ws * c.x; p[1] += w[j] / ws * c.y; p[2] += w[j] / ws * c.z;
+            }
+            cand.push_back({p[0], p[1], p[2], 0.0f});
+        }
+    for (auto& c : cand) c.w = margin - sdist(c.x, c.y, c.z);
+
+    // Samples of the target volume, then a greedy cover with incremental gains.
+    float lo[3], hi[3];
+    for (int a = 0; a < 3; ++a) { lo[a] = 3.0e38f; hi[a] = -3.0e38f; }
+    for (const auto& c : cams) {
+        lo[0] = std::min(lo[0], c.x); lo[1] = std::min(lo[1], c.y); lo[2] = std::min(lo[2], c.z);
+        hi[0] = std::max(hi[0], c.x); hi[1] = std::max(hi[1], c.y); hi[2] = std::max(hi[2], c.z);
+    }
+    for (int a = 0; a < 3; ++a) {
+        const float ext = scale * (hi[a] - lo[a]) + margin;
+        lo[a] -= ext; hi[a] += ext;
+    }
+    std::vector<float3> samp;
+    for (int i = 0; i < 400000 && samp.size() < 8000; ++i) {
+        const float x = lo[0] + (hi[0] - lo[0]) * uni(rng), y = lo[1] + (hi[1] - lo[1]) * uni(rng),
+                    z = lo[2] + (hi[2] - lo[2]) * uni(rng);
+        if (sdist(x, y, z) <= margin) samp.push_back({x, y, z});
+    }
+    const size_t nc = cand.size(), ns = samp.size();
+    std::vector<uint8_t> hit(nc * ns);
+    std::vector<int32_t> gain(nc, 0);
+    for (size_t j = 0; j < nc; ++j)
+        for (size_t i = 0; i < ns; ++i) {
+            const float dx = samp[i].x - cand[j].x, dy = samp[i].y - cand[j].y, dz = samp[i].z - cand[j].z;
+            hit[j * ns + i] = cand[j].w > 0.0f && dx * dx + dy * dy + dz * dz <= cand[j].w * cand[j].w;
+            gain[j] += hit[j * ns + i];
+        }
+    std::vector<uint8_t> covered(ns, 0);
+    std::vector<float4> bubbles;
+    while (bubbles.size() < 64) {
+        const size_t j = size_t(std::max_element(gain.begin(), gain.end()) - gain.begin());
+        if (gain[j] <= 0) break;
+        bubbles.push_back(cand[j]);
+        for (size_t i = 0; i < ns; ++i)
+            if (hit[j * ns + i] && !covered[i]) {
+                covered[i] = 1;
+                for (size_t k = 0; k < nc; ++k) gain[k] -= hit[k * ns + i];
+            }
+    }
+    if (bubbles.empty()) return;
+    for (int a = 0; a < 3; ++a) s.bg_c0[a] = c0[a];
+    s.bg_bubbles.resize(PoolSlot::EngBgClassBubbles, (int64_t)bubbles.size());
+    backend::memcpy_sync(s.bg_bubbles.data_ptr(), bubbles.data(),
+        bubbles.size() * sizeof(float4), backend::MemcpyKind::HostToDevice);
+}
+
+static void _bg_class_arm(SplatVisitState& visit, const OptimConfig& cfg, int64_t N, int step) {
+    auto& s = engine();
+    if (!(cfg.bg_class_reg_weight > 0.0f) || N <= 0) return;
+    if (!s.bg_bubbles.data_ptr()) {
+        if (s.projective_centers_host.empty()) return;
+        _bg_class_build(s, cfg);
+        if (!s.bg_bubbles.data_ptr()) return;
+    }
+    if (step < cfg.bg_class_start || (cfg.bg_class_stop > 0 && step >= cfg.bg_class_stop)) return;
+    visit.bg_bubbles = s.bg_bubbles.data_ptr();
+    visit.bg_count = (int32_t)s.bg_bubbles.size();
+    visit.bg_weight = cfg.bg_class_reg_weight / (float)N;
+    visit.bg_cx = s.bg_c0[0]; visit.bg_cy = s.bg_c0[1]; visit.bg_cz = s.bg_c0[2];
+    visit.bg_lo = cfg.bg_class_lo;
+    visit.bg_hi = std::max(cfg.bg_class_hi, cfg.bg_class_lo + 1e-4f);
+    visit.bg_near = 1.04719755f;
+    visit.bg_fp_ref = cfg.bg_class_footprint_deg * 0.0174532925f;
 }
 
 static ProjectiveDepthOptim projective_depth_state(const OptimConfig& cfg) {
@@ -709,6 +842,7 @@ void engine_fused_proj_bwd_optim_step(int step, const OptimConfig& cfg) {
     visit.counters = engine().optim.visit_counters.data_ptr();
     visit.skip_unrendered_reg = cfg.reg_rendered_only;
     _far_opacity_arm(visit, cfg, N);
+    _bg_class_arm(visit, cfg, N, step);
 
     auto call_dispatch = [&](auto fn) {
         fn(
@@ -851,6 +985,7 @@ void engine_optim_step(int step, const OptimConfig& cfg) {
     visit.counters = engine().optim.visit_counters.data_ptr();
     visit.skip_unrendered_reg = cfg.reg_rendered_only;
     _far_opacity_arm(visit, cfg, N);
+    _bg_class_arm(visit, cfg, N, step);
 
     fused_optim_3dgs_geometry(
         N,

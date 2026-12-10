@@ -326,6 +326,14 @@ inline bool train_choice_valid(const std::string& value, const char* choices) {
     X(float, far_opacity_reg, 0.0f, "shape", "advanced", "")                 \
     X(float, far_opacity_near, 2.0f, "shape", "expert", "")                  \
     X(float, far_opacity_far, 8.0f, "shape", "expert", "")                   \
+    X(float, bg_class_reg, 0.0f, "shape", "advanced", "")                    \
+    X(float, bg_class_lo, 0.05f, "shape", "expert", "")                      \
+    X(float, bg_class_hi, 0.2f, "shape", "expert", "")                       \
+    X(float, bg_class_footprint, 3.0f, "shape", "expert", "")                \
+    X(int, bg_class_start, 0, "shape", "expert", "")                         \
+    X(int, bg_class_stop, 0, "shape", "expert", "")                          \
+    X(float, bg_sweet_scale, 1.25f, "shape", "expert", "")                   \
+    X(float, bg_sweet_margin, 0.1f, "shape", "expert", "")                   \
     X(bool, reg_rendered_only, true, "shape", "advanced", "")                \
     X(float, scale_reg, 0.01f, "shape", "basic", "")                         \
     X(float, opacity_reg_decay_power, 1.0f, "shape", "expert", "")           \

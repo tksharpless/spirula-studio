@@ -1,7 +1,7 @@
-// The far opacity penalty (SplatVisitState::far_*) through
-// fused_optim_3dgs_geometry: at full weight it must move opacity exactly as
-// an opacity_reg of the same size, and not at all inside far_near. Also
-// checks far_opacity_weight on the host against its smoothstep.
+// The far and background-class opacity penalties (SplatVisitState::far_*,
+// bg_*) through fused_optim_3dgs_geometry: at full weight each must move
+// opacity exactly as an opacity_reg of the same size, and not at all where
+// it is off. Also checks both weights on the host.
 
 #include <kernels/optim/Optimizer.cuh>
 
@@ -148,6 +148,37 @@ int main() {
     std::printf("%s ramp lies between off and full\n", between ? "FAIL" : "ok  ");
     fails += between ? 1 : 0;
 
+    // Background class: one bubble at the origin, blur measured from it too.
+    // On the x axis parallax is 2 asin(r / x) and blur 2.35 e^-2 / x, so
+    // blur / parallax tends to 0.159 / r whatever the distance.
+    std::vector<float4> bubble = {{0.f, 0.f, 0.f, 0.5f}};
+    SplatVisitState hb;
+    hb.bg_bubbles = bubble.data();
+    hb.bg_count = 1;
+    hb.bg_weight = 1.f;
+    const float bw[] = {bg_class_weight(hb, 0.3f, 0.f, 0.f, -2.f),
+                        bg_class_weight(hb, 10.f, 0.f, 0.f, -2.f),
+                        bg_class_weight(hb, 10.f, 0.f, 0.f, -4.f)};
+    const bool bg_host_ok = bw[0] == 0.f && std::fabs(bw[1] - 1.f) < 1e-6f && bw[2] == 0.f;
+    std::printf("%s host background class (%.4f %.4f %.4f)\n", bg_host_ok ? "ok  " : "FAIL",
+                bw[0], bw[1], bw[2]);
+    fails += bg_host_ok ? 0 : 1;
+
+    float4* d_bubble = upload(bubble);
+    SplatVisitState bg_v;
+    bg_v.bg_bubbles = d_bubble;
+    bg_v.bg_count = 1;
+    bg_v.bg_weight = w / (float)N;
+    // r = 0.5: ratio about 0.32, full past the near zone (x > 1); none inside the bubble.
+    const std::vector<float> wide = run(0.f, bg_v);
+    fails += compare("inside the bubble untouched", none, wide, 0, 10);
+    fails += compare("blurred past the near zone equals opacity_reg", full, wide, 30, N);
+    // r = 5: ratio about 0.03, below bg_lo, so detail everywhere.
+    bubble[0].w = 5.f;
+    backend::memcpy_sync(d_bubble, bubble.data(), sizeof(float4), MemcpyKind::HostToDevice);
+    fails += compare("sharp splats untouched", none, run(0.f, bg_v), 0, N);
+
+    backend::device_free(d_bubble);
     backend::device_free(d_clusters);
     std::printf("far_opacity_reg_test: %d failures\n", fails);
     return fails ? 1 : 0;
