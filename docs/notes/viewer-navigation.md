@@ -83,7 +83,30 @@ its distance. Turning by mouse (or the app's navigation ball) scales with the
 square root of the speed; moving scales with the speed. A middle-button drag
 turns and a right-button or Shift drag pans everywhere.
 
-`navigation_hint_test` covers arcs, hemispheres, outliers, outward cameras,
-an inward ring that converges nowhere, scale/translation invariance, and
-degenerate captures. Optional dataset path arguments report the mode and both
-scores using the real parser without loading images.
+## Staying in the viewing volume
+
+The viewing volume is where the photos were taken from, grown to where the
+model still looks right: the cameras' hull scaled 1.25 times about their
+centroid, plus a tenth of the typical point-to-camera distance, covered by at
+most 64 balls (`build_viewing_volume`, `data/ViewingVolume.h`). Training
+builds it from the parsed cameras and SfM points and saves it once beside the
+dataset as `bubbles.ply` (ASCII x, y, z, radius, dataset frame), reusing one
+already there; `run.json` names it under `bubbles`. Each saved .ply records
+the balls too, as `comment spirula_view_ball x y z r` in the frame the file
+reads back in, and the editor's moves and exports carry them.
+
+A splat model with a volume gets a **stay in viewing volume** checkbox, off by
+default, in all three viewers: the app (under Navigation; the header's balls,
+else the run's `bubbles.ply`), the training web viewer (from `/scene`) and the
+standalone viewer (from the header). Point clouds, meshes, dataset previews
+and the training viewport never offer it.
+
+While it is on, an eye that leaves the union after any move goes to the
+nearest point of a ball, so the camera slides along the boundary; a step
+shorter than a ball's radius keeps to the ball it came from, so the limit
+does not flip between balls. A slack of 1e-4 of the radius keeps an eye on
+the surface from being nudged every frame. In turntable and trackball the eye
+alone moves and turns back to the pivot, keeping its roll; in first person and
+free fly the pivot moves with it, so turning in place is never blocked. An
+orthographic view is left alone. Checking every ball each frame is the fastest
+search at 64 balls (`viewing_volume_test`).

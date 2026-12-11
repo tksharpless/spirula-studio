@@ -856,8 +856,11 @@ struct CheckpointExport {
     bool y_up = false;             // PLY in SuperSplat's Y-up convention
     bool background_y_up = false;  // background.webp upright as SuperSplat shows the Y-up PLY
     std::string region_camera_hash;
-    bool has_up = false;           // the scene's up, training frame, for the PLY's viewers
+    // For the PLY's viewers, training frame: the scene's up, and the viewing
+    // volume's balls (x, y, z, radius each).
+    bool has_up = false;
     float up[3] = {0, 0, 1};
+    std::vector<float> view_balls;
 };
 
 // Writes basename.ply/.tar and, for skybox backgrounds, background.webp.

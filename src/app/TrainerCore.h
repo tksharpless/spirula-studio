@@ -321,6 +321,10 @@ public:
     std::shared_ptr<const RegionCameras> roi_cameras;
     // The parsers' up guess, training frame, which the dataset turns nowhere.
     float scene_up[3] = {0, 0, 1};
+    // The dataset's bubbles.ply, read or built and saved, and its balls in
+    // the training frame (x, y, z, radius each) for the models and viewers.
+    void adopt_viewing_volume();
+    std::vector<float> view_balls;
     // The whole seed cloud (parsed frame) and which of it the part owns, kept
     // from before the partition cut it down: what the region masks project.
     std::vector<double> roi_cloud;

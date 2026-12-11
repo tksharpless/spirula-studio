@@ -323,7 +323,7 @@ static const T* checkpoint_view(const CheckpointData& d, const std::vector<const
 
 static void write_ply(std::ostream& ply, const CheckpointData& d,
                       const std::vector<const void*>* device, bool y_up, const std::string& camera_hash,
-                      const float* up) {
+                      const spirula::SplatViewHints* hints) {
     const int64_t N = d.splats;
     const ColorBasis basis = d.basis;
     const int K = basis.coeffs();
@@ -333,7 +333,7 @@ static void write_ply(std::ostream& ply, const CheckpointData& d,
     const int row_floats = spirula::splat_ply_row_floats(basis);
     const int64_t chunk_rows = d.chunk_rows();
     const size_t max_rows = size_t(std::min(N, chunk_rows));
-    ply << spirula::splat_ply_header(0, basis, d.primitive, y_up, camera_hash, up);
+    ply << spirula::splat_ply_header(0, basis, d.primitive, y_up, camera_hash, hints);
     const spirula::SplatYUp turn;
     std::vector<float3> h_means, h_scales, h_dc, h_sh;
     std::vector<float4> h_quats;
@@ -427,7 +427,7 @@ static void write_ply(std::ostream& ply, const CheckpointData& d,
     if (pending.valid()) pending.get();
     // The fixed-width vertex count lets filtering finish in a single pass.
     ply.seekp(0);
-    ply << spirula::splat_ply_header(kept, basis, d.primitive, y_up, camera_hash, up);
+    ply << spirula::splat_ply_header(kept, basis, d.primitive, y_up, camera_hash, hints);
 }
 
 static void write_checkpoint(const CheckpointData& d, const std::vector<const void*>* device,
@@ -437,8 +437,11 @@ static void write_checkpoint(const CheckpointData& d, const std::vector<const vo
     fs::create_directories(root);
     ckpt::StagedFiles staged;
     staged.write(root / (basename.empty() ? "splat.ply" : basename + ".ply"), [&](std::ostream& ply) {
-        write_ply(ply, d, device, files.y_up, files.region_camera_hash,
-                  files.has_up ? files.up : nullptr);
+        spirula::SplatViewHints hints;
+        hints.has_up = files.has_up;
+        for (int k = 0; k < 3; k++) hints.up[k] = files.up[k];
+        hints.balls = files.view_balls;
+        write_ply(ply, d, device, files.y_up, files.region_camera_hash, &hints);
     });
     if (d.bg != kNoRange) {
         staged.write(root / "background.webp", [&](std::ostream& webp) {

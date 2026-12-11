@@ -43,6 +43,7 @@ struct ViewerServer::Impl {
     bool orbit_navigation = true;
     bool focus_pivot = false;
     float up[3] = {0, 0, 1};
+    std::vector<float> view_balls;
     bool started = false;
 
     // ---- endpoint handlers -------------------------------------------------
@@ -196,7 +197,14 @@ struct ViewerServer::Impl {
         char up_json[96];
         std::snprintf(up_json, sizeof up_json, ", \"up\": [%.9g, %.9g, %.9g]", up[0], up[1], up[2]);
         body += up_json;
-        body += "}";
+        body += ", \"volume\": [";
+        for (size_t i = 0; i + 3 < view_balls.size(); i += 4) {
+            char ball[128];
+            std::snprintf(ball, sizeof ball, "%s[%.9g, %.9g, %.9g, %.9g]", i ? ", " : "",
+                          view_balls[i], view_balls[i + 1], view_balls[i + 2], view_balls[i + 3]);
+            body += ball;
+        }
+        body += "]}";
         return HttpResponse::json(body);
     }
 };
@@ -226,6 +234,7 @@ void ViewerServer::start(const std::string& host, int port,
     im.orbit_navigation = cfg.orbit_navigation;
     im.focus_pivot = cfg.focus_pivot;
     for (int k = 0; k < 3; k++) im.up[k] = cfg.up[k];
+    im.view_balls = cfg.view_balls;
     im.worker.start(std::move(cfg), std::move(hooks));
     im.buffer_keys = im.worker.buffer_keys();
     im.started = true;

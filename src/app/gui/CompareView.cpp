@@ -281,6 +281,10 @@ void CompareView::attach(Model& m) {
     bind_file_views(m.panel, m.path, m.src.file(), file_to_norm_of(m));
     const auto moved = _saved_moves.find(m.src.file());
     m.moved = moved == _saved_moves.end() ? spirula::Sim3() : moved->second;
+    if (m.src.kind() == SplatViewer::Kind::Splats)
+        bind_file_volume(m.panel, m.path, m.src.file(), file_to_norm_of(m));
+    else
+        m.panel.set_viewing_volume({}, spirula::Sim3());
     m.attached = true;
     m.up_known = false;
     // Land on whatever the panes already showing are looking at, so a model
@@ -770,9 +774,9 @@ void CompareView::adopt_run_up(Model& m) {
     if (m.src.kind() != SplatViewer::Kind::Splats) { m.up_known = true; return; }
     const std::string& file = m.src.file();
     // A file that records its up needs no dataset read.
-    if (float u[3]; spirula::splat_ply_up(file, u)) {
+    if (spirula::SplatViewHints hints; spirula::splat_ply_hints(file, hints) && hints.has_up) {
         m.up_known = true;
-        const double in_file[3] = {u[0], u[1], u[2]};
+        const double in_file[3] = {hints.up[0], hints.up[1], hints.up[2]};
         double in_model[3];
         file_to_norm_of(m).rotate(in_file, in_model);
         m.panel.set_model_up(in_model);

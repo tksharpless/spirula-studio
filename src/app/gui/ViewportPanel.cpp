@@ -1244,6 +1244,7 @@ void ViewportPanel::handle_input(float /*item_h*/) {
     if (!(_interactor && _interactor->owns_gamepad()) &&
         _cam.gamepad_tick(std::min(io.DeltaTime, 0.1f)))
         _dirty = true, _frame_anim = false;
+    keep_in_volume();
 }
 
 // ---------------------------------------------------------------------------
@@ -1760,6 +1761,13 @@ void ViewportPanel::draw_options(bool engine) {
                                NavCamera::kSpeedExpMax, "spd 10^%.1f"))
             _nav_edits++;
         ui::help_on_hover(msg::viewport_speed_help);
+        if (!_volume.empty() && _mode != Mode::Preview) {
+            if (ui::Checkbox(msg::viewport_stay_inside, &_stay_inside)) {
+                _volume_from_ok = false;
+                keep_in_volume();
+            }
+            ui::help_on_hover(msg::viewport_stay_inside_help);
+        }
         if (_centers_known) {
             namespace fld = spirula::i18n::msg::field;
             auto center_label = [](int mode) -> const char* {

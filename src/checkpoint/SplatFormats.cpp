@@ -300,7 +300,7 @@ void write_splat(const SplatCloud& c, const std::string& path, const SplatWriteO
     switch (o.format) {
     case SplatFormat::Ply: {
         const std::string tmp_header = splat_ply_header(c.num, c.basis(), c.primitive, o.y_up, c.region_camera_hash,
-                                                          c.has_up ? c.up : nullptr);
+                                                          &c.hints);
         AtomicOutputFile file(path, 0);
         file.stream() << tmp_header;
         std::vector<float> buffer;

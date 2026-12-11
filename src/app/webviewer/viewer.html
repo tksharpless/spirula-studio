@@ -453,6 +453,7 @@
         <div class="ctrl-label"><span>Center</span></div>
         <select id="center-mode" autocomplete="off" title="What the view orbits about and Reset Camera frames. Moves the view, never the model."></select>
       </div>
+      <div class="ctrl-label" id="stay-inside-row" style="display:none" title="Keep the eye where the photos were taken from, where the model looks right."><label for="stay-inside"><span>Stay in Viewing Volume</span></label><label class="toggle"><input type="checkbox" id="stay-inside" autocomplete="off" /></label></div>
       <button class="btn" id="btn-reset-pose">Reset Camera</button>
     </div>
 
@@ -659,6 +660,47 @@ const cam = {
       this.rot = [-u[1] / n, u[0] / n, 0, w / n];
     }
     Nav.orbit(0, -250);
+  },
+};
+
+// ═══════════════════════════════════════════════════════
+// Viewing volume: the dataset's bubbles, from /scene. While "stay inside" is
+// on, an eye that leaves their union goes to its nearest point; a step keeps
+// to the ball it left. The app's data/ViewingVolume.h, ported.
+// ═══════════════════════════════════════════════════════
+const Volume = {
+  balls: [],          // [x, y, z, r], normalized frame
+  on: false,
+  from: null,         // the last eye kept
+  keep() {
+    if (!this.on || !this.balls.length) return false;
+    const p = cam.pos, from = this.from;
+    const gap = (b, q) => Math.hypot(q[0] - b[0], q[1] - b[1], q[2] - b[2]) - b[3];
+    const step = from ? Math.hypot(p[0] - from[0], p[1] - from[1], p[2] - from[2]) : Infinity;
+    let best = Infinity, held = Infinity, closest = null, keep = null;
+    for (const b of this.balls) {
+      const g = gap(b, p);
+      if (g <= b[3] * 1e-4) { this.from = p.slice(); return false; }
+      if (g < best) { best = g; closest = b; }
+      if (step < b[3] && g < held && gap(b, from) <= b[3] * 1e-4) { held = g; keep = b; }
+    }
+    if (keep) { best = held; closest = keep; }
+    const s = closest[3] / (closest[3] + best);
+    const q = [0, 1, 2].map(k => closest[k] + (p[k] - closest[k]) * s);
+    this.from = q.slice();
+    if (Nav.mode === "turntable" || Nav.mode === "trackball") {
+      // Still facing what it orbits, with the roll it had.
+      const back = v3.norm(v3.sub(q, cam.target));
+      let right = v3.cross(cam.up(), back);
+      if (v3.len(right) < 1e-6) right = cam.right();
+      right = v3.norm(right);
+      const up = v3.cross(back, right);
+      cam.rot = quat.norm(mat3ToQuat([...right, ...up, ...back]));
+    } else {
+      cam.target = v3.add(cam.target, v3.sub(q, p));
+    }
+    cam.pos = q;
+    return true;
   },
 };
 
@@ -978,6 +1020,9 @@ async function fetchScene() {
     const u = Array.isArray(j.up) && j.up.length === 3 ? j.up.map(Number) : null;
     const n = u ? Math.hypot(u[0], u[1], u[2]) : 0;
     Nav.worldUp = n > 1e-6 ? u.map(x => x / n) : [0, 0, 1];
+    Volume.balls = (Array.isArray(j.volume) ? j.volume : [])
+      .map(b => b.map(Number)).filter(b => b.length === 4 && b[3] > 0 && b.every(isFinite));
+    $("stay-inside-row").style.display = Volume.balls.length ? "" : "none";
     Nav.mode = j.orbit_navigation === false ? "fly" : "turntable";
     $("nav-mode").value = Nav.mode;
     showHint(hintFor(Nav.mode));
@@ -1183,6 +1228,7 @@ const Viewer = (() => {
     }
     _dirty = false;
     _lastRenderTime = now;
+    Volume.keep();
     updatePoseDisplay();
     sendRenderRequest();
   }
@@ -1463,6 +1509,11 @@ $("update-rate-slider").addEventListener("input", e => {
 
 $("show-training-cameras").addEventListener("change", () => Viewer.requestRender());
 $("show-grid").addEventListener("change", () => Viewer.requestRender());
+$("stay-inside").addEventListener("change", e => {
+  Volume.on = e.target.checked;
+  Volume.from = null;
+  Viewer.requestRender();
+});
 
 $("camera-size-slider").addEventListener("input", e => {
   $("camera-size-val").textContent = "x" + Math.pow(10, parseFloat(e.target.value)).toFixed(2);

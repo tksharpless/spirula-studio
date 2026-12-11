@@ -7,6 +7,7 @@
 #include "core/ColorSpace.h"
 #include "core/Similarity.h"
 #include "data/DatasetParser.h"
+#include "data/ViewingVolume.h"
 #include "app/gui/NavCamera.h"
 #include "app/gui/PreviewRenderer.h"
 #include "app/gui/HardwareSplatRenderer.h"
@@ -254,6 +255,12 @@ public:
     // (before ImGui/GLFW shutdown).
     void destroy_gl();
 
+    // ---- the viewing volume (ViewVolume.cpp) ----
+    // Its balls and model frame -> theirs. With balls, the options offer to
+    // keep the eye inside; none hides that.
+    void set_viewing_volume(std::vector<dsparse::ViewBall> balls,
+                            const spirula::Sim3& model_to_volume);
+
     // ---- saved views (ViewBookmarks.cpp) ----
     // The slots this panel offers and its model frame -> the frame they are
     // saved in; null hides them.
@@ -277,6 +284,12 @@ public:
     bool capture_pending() const { return (bool)_shot_done; }
 
 private:
+    void keep_in_volume();
+    std::vector<dsparse::ViewBall> _volume;
+    spirula::Sim3 _volume_m2v;
+    double _volume_from[3] = {0, 0, 0};   // last eye kept, volume frame
+    bool _volume_from_ok = false;
+    bool _stay_inside = false;
     void submit_capture();
     void poll_capture();
     std::function<void(ViewResult&&)> _shot_done;

@@ -12,6 +12,7 @@
 #include "core/SphericalVoronoi.h"
 #include "core/Tensor.h"
 #include "data/SceneTransform.h"
+#include "data/ViewingVolume.h"
 #include "app/EvalMetrics.h"
 #include "checkpoint/Adapt.h"
 #include "checkpoint/Resume.h"
@@ -972,6 +973,38 @@ void save_scene_transform_json(const ParsedDataset& ds, const TrainConfig& c,
     std::fclose(f);
 }
 
+// The viewing volume belongs to the dataset, so it is kept beside it, in its
+// frame, and reused (a read-only dataset just goes without). Built from the
+// parsed cameras and SfM points, before any rescale.
+void TrainerSession::adopt_viewing_volume() {
+    std::error_code ec;
+    fs::path dir = fs::path(cfg.data);
+    if (!fs::is_directory(dir, ec)) dir = dir.parent_path();
+    const fs::path path = dir / "bubbles.ply";
+    std::vector<dsparse::ViewBall> balls;
+    if (fs::is_regular_file(path, ec)) {
+        balls = dsparse::read_viewing_volume(path);
+    } else if (ds.points.num() > 0) {
+        std::vector<double> cams, points;
+        for (int64_t i = 0; i < ds.num_cameras; i++)
+            for (int a = 0; a < 3; a++)
+                cams.push_back(ds.c2w[(size_t)i * 12 + a * 4 + 3] + ds.center[a]);
+        for (size_t i = 0; i < ds.points.xyz.size(); i += 3)
+            for (int a = 0; a < 3; a++) points.push_back(ds.points.xyz[i + a] + ds.center[a]);
+        balls = dsparse::build_viewing_volume(cams, points);
+        if (!balls.empty()) {
+            const std::string text = dsparse::viewing_volume_ply(balls);
+            write_file_atomic(path, text.data(), text.size());
+        }
+    }
+    const double s = (double)cfg.relative_scale.value_or(1.0f);
+    view_balls.clear();
+    for (const auto& b : balls) {
+        for (int a = 0; a < 3; a++) view_balls.push_back((float)(s * (b.c[a] - ds.center[a])));
+        view_balls.push_back((float)(s * b.r));
+    }
+}
+
 // Flat, one key per flag: a key that followed the field table's heading
 // moved whenever a flag was reshuffled, and readers fell back to the default.
 // Macro flags are written beside what they resolved to; config/TrainConfigJson.h.
@@ -1030,6 +1063,13 @@ void TrainerSession::write_run_record(const char* status, const std::string& err
     w.field_raw("spirula_version", str_or_null(app_version));
     w.field("preset", preset);
     w.field("data", fs::absolute(cfg.data).string());
+    {
+        std::error_code ec;
+        fs::path dir = fs::absolute(cfg.data, ec);
+        if (!fs::is_directory(dir, ec)) dir = dir.parent_path();
+        if (fs::is_regular_file(dir / "bubbles.ply", ec))
+            w.field("bubbles", (dir / "bubbles.ply").string());
+    }
     w.field_raw("resume", str_or_null(cfg.resume));
     w.field_raw("log", str_or_null(run_log));
     if (!_earlier_runs.empty()) {
@@ -1489,6 +1529,7 @@ void TrainerSession::load_dataset() {
 
     // Taken before a fixed scale resets the levelling below.
     for (int k = 0; k < 3; k++) scene_up[k] = ds.normalized_rotation[6 + k];
+    adopt_viewing_volume();
 
     // Scale both cloud and cameras before baking view matrices.
     if (cfg.relative_scale.has_value()) {
@@ -2136,7 +2177,7 @@ std::future<void> TrainerSession::write_checkpoint(int step, bool full, bool per
     const CheckpointExport files{
         cfg.background_export_height, basename, cfg.export_y_up, cfg.background_export_y_up,
         roi_cameras ? save_region_cameras(out_dir.string(), *roi_cameras) : "",
-        true, {scene_up[0], scene_up[1], scene_up[2]}};
+        true, {scene_up[0], scene_up[1], scene_up[2]}, view_balls};
     const std::string root = out_dir.string();
     if (periodic) {
         const auto vram = _forecast.vram(false);
@@ -2954,6 +2995,13 @@ ViewerRenderConfig TrainerSession::make_viewer_config() const {
         n = std::sqrt(n);
         if (n > 1e-12f)
             for (int r = 0; r < 3; r++) vc.up[r] = u[r] / n;
+        const float s = std::sqrt(T[0] * T[0] + T[4] * T[4] + T[8] * T[8]);
+        for (size_t i = 0; i + 3 < view_balls.size(); i += 4) {
+            const float* b = &view_balls[i];
+            for (int r = 0; r < 3; r++)
+                vc.view_balls.push_back(T[r*4] * b[0] + T[r*4+1] * b[1] + T[r*4+2] * b[2] + T[r*4+3]);
+            vc.view_balls.push_back(s * b[3]);
+        }
     }
     vc.base_camera_size = viewer_base_camera_size;
     vc.held_out_cameras = dsparse::camera_wire(ds, ds.val_indices);

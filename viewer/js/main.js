@@ -98,6 +98,18 @@ async function boot() {
     if (bgUrl) await fetchBackground(bgUrl, bgFrame, 'user', false);
     else if (url && model) await fetchBackground(url.slice(0, url.lastIndexOf('/') + 1) + MODEL_SKY, null, 'model', true);
   } catch (e) { showToast('Background image: ' + e.message); }
+  // &bubbles=<url>: the dataset's viewing volume, placed by the run's
+  // scene_transform.json beside the model.
+  const bubblesUrl = params.get('bubbles');
+  if (bubblesUrl && model?.type === 'splat') {
+    try {
+      const st = await fetch(url.slice(0, url.lastIndexOf('/') + 1) + 'scene_transform.json');
+      if (st.ok) volume.trainFromWorld = await readTrainFromWorld(new File([await st.blob()], 'scene_transform.json'));
+      const b = await fetch(bubblesUrl);
+      if (!b.ok) throw new Error(`${b.status} ${bubblesUrl}`);
+      await attachBubbles(new File([await b.blob()], BUBBLES));
+    } catch (e) { showToast('Viewing volume: ' + e.message); }
+  }
 }
 
 // Fetch a model URL plus any sibling files it references (so hosting a
@@ -178,6 +190,7 @@ function loop(now) {
   if (nav.gamepadTick(dt)) dirty = true;
 
   if (dirty) {
+    keepInVolume();
     if (model && model.type === 'splat') maybeSort(false);
     renderer.render(camera, opts);
     dirty = false;
@@ -213,6 +226,87 @@ function upTransform() {
   if (opts.upAxis === 'file' && opts.fileUp) return levelTo(opts.fileUp);
   return opts.upAxis === 'y' ? [1,0,0, 0,0,1, 0,-1,0] : [1,0,0, 0,1,0, 0,0,1];
 }
+// The viewing volume a Spirula .ply records (comment spirula_view_ball, the
+// dataset's bubbles): [x, y, z, r] each, stored frame. While "stay inside" is
+// on, an eye that leaves their union goes to its nearest point, and a step
+// keeps to the ball it left: the app's data/ViewingVolume.h, ported.
+const volume = { balls: [], on: false, from: null,
+  // The loaded splat model's: its training frame from the dataset's
+  // (scene_transform.json beside it) and whether it is stored Y-up.
+  trainFromWorld: null, yUp: false };
+function setVolume(balls) {
+  volume.balls = balls;
+  volume.from = null;
+  const row = $('stay-inside-row');
+  if (row) row.style.display = balls.length ? '' : 'none';
+}
+function keepInVolume() {
+  if (!volume.on || !volume.balls.length || camera.model === 'orthographic') return;
+  const U = upTransform(), p = mat3.mulVec(mat3.transpose(U), camera.pos), from = volume.from;
+  const gap = (b, q) => Math.hypot(q[0] - b[0], q[1] - b[1], q[2] - b[2]) - b[3];
+  const step = from ? v3.len(v3.sub(p, from)) : Infinity;
+  let best = Infinity, held = Infinity, closest = null, keep = null;
+  for (const b of volume.balls) {
+    const g = gap(b, p);
+    if (g <= b[3] * 1e-4) { volume.from = p; return; }
+    if (g < best) { best = g; closest = b; }
+    if (step < b[3] && g < held && gap(b, from) <= b[3] * 1e-4) { held = g; keep = b; }
+  }
+  if (keep) { best = held; closest = keep; }
+  const s = closest[3] / (closest[3] + best);
+  const q = [0, 1, 2].map(k => closest[k] + (p[k] - closest[k]) * s);
+  volume.from = q;
+  const pos = mat3.mulVec(U, q);
+  if (nav.mode === 'turntable' || nav.mode === 'trackball')
+    camera.lookAt(pos, camera.target, camera.up());   // still facing the pivot, same roll
+  else {
+    camera.target = v3.add(camera.target, v3.sub(pos, camera.pos));
+    camera.pos = pos;
+  }
+}
+const BUBBLES = 'bubbles.ply';
+const isBubbles = (path) => path.toLowerCase().split('/').pop() === BUBBLES;
+
+// A dataset's bubbles.ply (ASCII x, y, z, radius in any order, dataset frame)
+// in the model's stored frame, by its scene_transform.json (else as is).
+async function bubblesInModel(file) {
+  const text = await file.text();
+  const end = text.indexOf('end_header');
+  if (!text.startsWith('ply') || end < 0 || !/^format ascii/m.test(text)) throw new Error('not an ASCII bubbles.ply');
+  const props = [...text.slice(0, end).matchAll(/^property \S+ (\S+)\s*$/gm)].map(m => m[1]);
+  const at = ['x', 'y', 'z', 'radius'].map(p => props.indexOf(p));
+  if (at.some(i => i < 0)) throw new Error('bubbles.ply needs x, y, z and radius');
+  const T = volume.trainFromWorld;
+  const stored = v => volume.yUp ? [-v[0], -v[2], -v[1]] : v;
+  return text.slice(text.indexOf('\n', end) + 1).split('\n').map(l => l.trim().split(/\s+/).map(Number))
+    .filter(v => v.length >= props.length && at.every(i => isFinite(v[i])) && v[at[3]] > 0)
+    .map(v => {
+      let c = at.slice(0, 3).map(i => v[i]), r = v[at[3]];
+      if (T) {
+        c = [0, 1, 2].map(k => T.s * (T.R[k][0] * c[0] + T.R[k][1] * c[1] + T.R[k][2] * c[2]) + T.t[k]);
+        r *= T.s;
+      }
+      return [...stored(c), r];
+    });
+}
+
+// train_from_world of a run's scene_transform.json, or null.
+async function readTrainFromWorld(file) {
+  try {
+    const j = JSON.parse(await file.text()).train_from_world;
+    const R = j.rotation.matrix_3x3, s = Number(j.scale), t = j.translation.map(Number);
+    return R.length === 3 && isFinite(s) && t.length === 3 ? { R, s, t } : null;
+  } catch { return null; }
+}
+
+// A bubbles.ply dropped on a loaded splat model becomes its viewing volume.
+async function attachBubbles(file) {
+  const balls = await bubblesInModel(file);
+  if (!balls.length) throw new Error('bubbles.ply holds no balls');
+  setVolume(balls);
+  showToast(`Viewing volume: ${balls.length} balls${volume.trainFromWorld ? '' : ' (no scene_transform.json: dataset frame)'}`, false);
+}
+
 // A model that records its up is shown that way up; one that does not falls
 // back from 'file' to +Z.
 function setRecordedUp(up) {
@@ -224,17 +318,39 @@ function setRecordedUp(up) {
 }
 // A Spirula .ply's recorded up, in the frame the splats are stored in; null
 // when it has none. The header is ASCII and ends well inside 64 KiB.
-async function plyRecordedUp(file, yUp) {
-  const head = await file.slice(0, 1 << 16).text();
+// A hosted file's first 64 KiB, read off the stream (a server may ignore Range).
+async function urlHead(url) {
+  const reader = (await fetch(url, { headers: { Range: 'bytes=0-65535' } })).body.getReader();
+  const parts = [];
+  let n = 0;
+  while (n < 1 << 16) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value); n += value.length;
+  }
+  reader.cancel().catch(() => {});
+  return new TextDecoder().decode(await new Blob(parts).arrayBuffer()).slice(0, 1 << 16);
+}
+// A Spirula .ply's hints, in the frame the splats are stored in: its up
+// (null when none) and viewing-volume balls. The header is ASCII and ends
+// well inside 64 KiB.
+async function plyViewHints(file, yUp) {
+  let head;
+  try {
+    head = file.urlStream ? await urlHead(file.urlStream) : await file.slice(0, 1 << 16).text();
+  } catch { return { up: null, balls: [] }; }
   const end = head.indexOf('end_header');
-  const m = /^comment spirula_up (\S+) (\S+) (\S+)\s*$/m.exec(end < 0 ? head : head.slice(0, end));
-  if (!m) return null;
-  let u = [+m[1], +m[2], +m[3]];
-  const n = Math.hypot(u[0], u[1], u[2]);
-  if (!(n > 1e-6)) return null;
-  u = u.map(x => x / n);
+  if (end >= 0) head = head.slice(0, end);
   // Recorded before the SuperSplat Y-up turn, which this viewer keeps.
-  return yUp ? [-u[0], -u[2], -u[1]] : u;
+  const stored = v => yUp ? [-v[0], -v[2], -v[1]] : v;
+  const nums = (tag, n) => [...head.matchAll(new RegExp(`^comment ${tag}((?: \\S+){${n}})\\s*$`, 'gm'))]
+    .map(m => m[1].trim().split(/\s+/).map(Number)).filter(v => v.every(isFinite));
+  let up = nums('spirula_up', 3)[0] || null;
+  const n = up ? Math.hypot(up[0], up[1], up[2]) : 0;
+  up = n > 1e-6 ? stored(up.map(x => x / n)) : null;
+  const balls = nums('spirula_view_ball', 4).filter(b => b[3] > 0)
+    .map(b => [...stored(b.slice(0, 3)), b[3]]);
+  return { up, balls };
 }
 // Fit the camera to the current model using a robust (median-based) center
 // and radius — trained splats and generated meshes often contain far-away
@@ -403,6 +519,12 @@ async function load(input) {
   $('toast').style.display = 'none';
   const entries = toEntries(input);
   try {
+    // A dataset's bubbles.ply alone is the loaded splat model's viewing volume.
+    if (entries.length && entries.every(e => isBubbles(e.path))) {
+      if (model?.type !== 'splat') throw new Error('load a splat model first, then drop its dataset\'s bubbles.ply');
+      await attachBubbles(await entries[0].getFile());
+      return;
+    }
     if (looksLikeDataset(entries)) { await loadDataset(entries); return; }
     try {
       await loadSingleModel(entries);
@@ -446,6 +568,8 @@ async function loadSingleModel(entries) {
   // never thousands of unrelated dataset images.
   const needsSiblings = entries.some(e => /\.(gltf|obj)$/i.test(e.path));
   const looseSog = entries.some(e => /(^|\/)meta\.json$/i.test(e.path));   // its images are WebPs
+  const bubbles = entries.find(e => isBubbles(e.path));
+  entries = entries.filter(e => !isBubbles(e.path));
   let wanted = entries.filter(e => /\.(ply|obj|gltf|glb|stl|spz|sog)$/i.test(e.path) ||
     (looseSog && /(^|\/)meta\.json$|\.webp$/i.test(e.path)) ||
     (needsSiblings && /\.(bin|mtl|png|jpg|jpeg|webp)$/i.test(e.path)));
@@ -453,7 +577,17 @@ async function loadSingleModel(entries) {
   const files = await Promise.all(wanted.map(e => e.getFile()));
   const res = await loadModel(files);
   const ply = res.kind === 'splat' && files.find(f => /\.ply$/i.test(f.name));
-  setRecordedUp(ply ? await plyRecordedUp(ply, !!res.data.yUp) : null);
+  const hints = ply ? await plyViewHints(ply, !!res.data.yUp) : { up: null, balls: [] };
+  setRecordedUp(hints.up);
+  volume.yUp = res.kind === 'splat' && !!res.data.yUp;
+  const modelEntry = entries.find(e => /\.ply$/i.test(e.path));
+  const dir = modelEntry ? modelEntry.path.slice(0, modelEntry.path.lastIndexOf('/') + 1).toLowerCase() : null;
+  const st = dir !== null && entries.find(e => e.path.toLowerCase() === dir + 'scene_transform.json');
+  volume.trainFromWorld = st ? await readTrainFromWorld(await st.getFile()) : null;
+  setVolume(hints.balls);
+  if (!hints.balls.length && bubbles && res.kind === 'splat') {
+    try { await attachBubbles(await bubbles.getFile()); } catch (e) { showToast('Viewing volume: ' + e.message); }
+  }
   const firstModel = !model;
   if (dataset) { try { dsFree(); } catch {} }   // release the retained point cloud
   dataset = null;
@@ -522,6 +656,7 @@ async function loadDataset(entries, token) {
     ? { ...parseDatasetComponent(token), components: dataset.components, selectedToken: token }
     : await loadDatasetFiles(entries);
   setRecordedUp(null);
+  setVolume([]);
 
   renderer.setDataset({ points: res.points, frustum: res.frustum });
   // Keep the wasm-side dataset resident so double-click point picking
@@ -1225,6 +1360,7 @@ function wireControls() {
   });
   bind('fov','input', e => { camera.fov = +e.target.value*Math.PI/180; fovMemory[camera.model] = camera.fov; $('v-fov').textContent = e.target.value+'°'; dirty=true; });
   bind('up-axis','change', e => setUpAxis(e.target.value));
+  bind('stay-inside','change', e => { volume.on = e.target.checked; volume.from = null; dirty = true; });
   bind('center-mode','change', e => setCenterMode(e.target.value));
   bind('flat-shade','change', e => { opts.flatShade = e.target.checked; dirty=true; });
   bind('mesh-color','change', e => { opts.meshColor = e.target.checked; dirty=true; });
