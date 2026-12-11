@@ -306,7 +306,7 @@ int main(int argc, char** argv) {
             std::filesystem::path ckpt_dir = paths[0];
             std::filesystem::path out_path = paths.size() > 1 ? std::filesystem::path(paths[1])
                 : (ckpt_dir.extension() == ".tar" ? ckpt_dir.parent_path() : ckpt_dir) / "background.webp";
-            if (ckpt::export_background_from_checkpoint(ckpt_dir, out_path, 1024, 512, y_up)) {
+            if (ckpt::export_background_from_checkpoint(ckpt_dir, out_path, 0, 0, y_up)) {
                 std::printf("%s\n", format(bgmsg::saved, {out_path.string()}).c_str());
                 return 0;
             }

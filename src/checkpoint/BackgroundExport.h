@@ -59,6 +59,14 @@ bool sh_from_equirectangular(const uint8_t* pixels, int width, int height, int c
                              int degree, int transfer, bool is_linear,
                              std::vector<float>& out);
 
+// The height background.webp is written at: at least min_height, and for a cube
+// twice its larger face, so the panorama keeps the cube's detail (at most 8192).
+int skybox_export_height(bool cube, int size, int base_size, int min_height);
+inline int skybox_export_height(const Skybox& sky, int min_height) {
+    return skybox_export_height(sky.format == Skybox::Format::Cube, sky.size, sky.base_size,
+                                min_height);
+}
+
 bool render_skybox_equirectangular(const Skybox& sky, int width, int height,
                                    std::vector<uint8_t>& out_rgb8, int transfer = 0,
                                    bool is_linear = false, const float* color_matrix = nullptr,
@@ -84,9 +92,10 @@ bool export_skybox_webp(std::ostream& out, const Skybox& sky, int width, int hei
 bool load_skybox(const std::filesystem::path& ckpt_dir, Skybox& out, int& out_transfer,
                  bool& out_is_linear, std::vector<float>* out_color_matrix = nullptr);
 
+// height 0: skybox_export_height with a floor of 512; width 0: twice the height.
 bool export_background_from_checkpoint(const std::filesystem::path& ckpt_dir,
                                        const std::filesystem::path& out_path = "",
-                                       int width = 1024, int height = 512,
+                                       int width = 0, int height = 0,
                                        bool y_up = false);
 
 }  // namespace ckpt

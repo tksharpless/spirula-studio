@@ -46,6 +46,16 @@ static void test_eval_sh_constant() {
           "DC only is direction-invariant");
 }
 
+// background.webp keeps a cube's resolution: twice its larger face, within
+// the floor and the cap.
+static void test_export_height() {
+    check(ckpt::skybox_export_height(false, 3, 0, 512) == 512, "SH keeps the floor");
+    check(ckpt::skybox_export_height(true, 32, 0, 512) == 512, "a small cube keeps the floor");
+    check(ckpt::skybox_export_height(true, 32, 512, 512) == 1024, "a 512 base doubles");
+    check(ckpt::skybox_export_height(true, 1024, 0, 64) == 2048, "a large delta doubles");
+    check(ckpt::skybox_export_height(true, 2048, 4096, 512) == 8192, "the cap holds");
+}
+
 // The general basis agrees with the hand-written one, and is orthonormal.
 static void test_sh_basis() {
     const float3 dirs[3] = {make_float3(0.3f, -0.5f, 0.81f), make_float3(-0.9f, 0.2f, -0.1f),
@@ -346,6 +356,7 @@ static void test_state_tar_roundtrip() {
 }
 
 int main() {
+    test_export_height();
     test_eval_sh_constant();
     test_sh_basis();
     test_sh_fit_roundtrip();

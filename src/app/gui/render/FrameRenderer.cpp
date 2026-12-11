@@ -28,7 +28,6 @@ namespace {
 constexpr float kDeadOpacity = -30.0f;
 // Pixels between the sky's ray samples; a sky is SH of degree <= 4.
 constexpr int kSkyGridPx = 8;
-constexpr int kSkyW = 1024, kSkyH = 512;
 const char* const kModelNames[kNumProjections] = {"PINHOLE", "FISHEYE", "EQUISOLID",
                                                  "EQUIRECTANGULAR", "ORTHOGRAPHIC"};
 const char* const kTierNames[3] = {"NONE", "OPENCV", "THIN_PRISM"};
@@ -981,7 +980,8 @@ unsigned FrameRenderer::sky_of(int source) {
                          !v.gamut.empty();
     const colorspace::Mat3 m = colorspace::gamut_to_rec709(v.gamut);
     std::vector<uint8_t> rgb;
-    if (!ckpt::render_skybox_equirectangular(sky, kSkyW, kSkyH, rgb, v.transfer, v.linear,
+    const int sky_h = ckpt::skybox_export_height(sky, 512), sky_w = 2 * sky_h;
+    if (!ckpt::render_skybox_equirectangular(sky, sky_w, sky_h, rgb, v.transfer, v.linear,
                                              convert ? m.data() : nullptr))
         return 0;
     GLuint t = 0;
@@ -993,7 +993,7 @@ unsigned FrameRenderer::sky_of(int source) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, kSkyW, kSkyH, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, sky_w, sky_h, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glBindTexture(GL_TEXTURE_2D, 0);
     return s.sky_tex;

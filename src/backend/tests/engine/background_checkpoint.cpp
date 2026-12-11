@@ -206,6 +206,7 @@ void check_cube(const std::filesystem::path& root) {
                          restored_base.size() * sizeof(float), backend::MemcpyKind::DeviceToHost);
     require(restored == delta && restored_base == base, "cube parameters changed");
     engine_save_checkpoint((root / "again").string(), true, 78, {8});
+    check_dimensions(root / "again" / "background.webp", 48, 24);
     const auto names = members(root / "again");
     require(has_member(names, "eng.bg_sky.cube_delta.npy") &&
             has_member(names, "eng.bg_sky.cube_base.npy") &&

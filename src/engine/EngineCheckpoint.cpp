@@ -177,11 +177,16 @@ struct CheckpointData {
             (spirula::splat_ply_row_floats(basis) * sizeof(float)) / 256 * 256);
     }
 
+    int bg_height(int height) const {
+        return ckpt::skybox_export_height(bg_cube, bg_size, bg_base_size, height);
+    }
+
     uint64_t writer_bytes(int height) const {
         const size_t rows = size_t(std::min(splats, chunk_rows()));
         const size_t ply = rows * (spirula::splat_ply_row_floats(basis) * sizeof(float) + sizeof(int64_t));
         // RGB, predictor and encoder storage, including vector growth and encoded bytes.
-        const uint64_t webp = bg == kNoRange ? 0 : uint64_t{64} * height * (2 * height);
+        const uint64_t h = bg == kNoRange ? 0 : bg_height(height);
+        const uint64_t webp = uint64_t{64} * h * (2 * h);
         return spirula::kFileBufferBytes + std::max(uint64_t(ply), webp) + (16u << 20);
     }
 
@@ -474,7 +479,8 @@ static void write_checkpoint(const CheckpointData& d, const std::vector<const vo
             }
             const auto* transform = d.matrix == kNoRange ? nullptr :
                 checkpoint_view(d, device, matrix, d.matrix, 0, 9);
-            if (!ckpt::export_skybox_webp(webp, sky, 2 * height, height, d.bg_transfer,
+            const int h = d.bg_height(height);
+            if (!ckpt::export_skybox_webp(webp, sky, 2 * h, h, d.bg_transfer,
                                           d.bg_linear, transform, files.background_y_up))
                 throw std::runtime_error("failed to write checkpoint background.webp");
         });

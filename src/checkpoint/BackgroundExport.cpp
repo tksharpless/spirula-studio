@@ -289,6 +289,11 @@ bool render_skybox_equirectangular(const Skybox& sky, int width, int height,
         });
 }
 
+int skybox_export_height(bool cube, int size, int base_size, int min_height) {
+    const int own = cube ? 2 * std::max(size, base_size) : 0;
+    return std::min(std::max(min_height, own), 8192);
+}
+
 bool export_skybox_webp(std::ostream& out, const Skybox& sky, int width, int height,
                         int transfer, bool is_linear, const float* color_matrix, bool y_up) {
     std::vector<uint8_t> rgb8, encoded;
@@ -564,6 +569,8 @@ bool export_background_from_checkpoint(const fs::path& ckpt_dir,
     std::vector<float> matrix;
     if (!load_skybox(ckpt_dir, sky, transfer, is_linear, &matrix))
         return false;
+    if (height <= 0) height = skybox_export_height(sky, 512);
+    if (width <= 0) width = 2 * height;
 
     fs::path dst = out_path;
     if (dst.empty()) {

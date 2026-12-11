@@ -1,13 +1,15 @@
 # Lossless background export
 
 `spirula export-bg <checkpoint_dir|run_dir|state.tar> [output.webp] [--y-up 1|0]`
-writes a 1024×512 equirectangular skybox background. A run directory resolves through the
+writes an equirectangular skybox background, 1024×512 or, for a cube sky,
+twice its larger face high (2048×1024 for a 512 base). A run directory resolves through the
 same latest-checkpoint selection as resume. Without an output argument, the
 image goes in the input directory, or beside an explicitly named `state.tar`.
 Explicit output filenames are used unchanged. Checkpoint saves also write
 `background.webp` automatically. Training's `--background-export-height` setting
-(default 512, range 1–8192) controls the saved image height; width is twice that
-value. `--background-export-y-up` (default on), like `export-bg --y-up`, saves
+(default 512, range 1–8192) is the least height of the saved image; a cube sky
+is never lower than twice its larger face, so a viewer keeps its detail (at
+most 8192). Width is twice the height. `--background-export-y-up` (default on), like `export-bg --y-up`, saves
 the panorama upright for SuperSplat rather than in the training axes; see
 [PLY exports](../ply-exports.md) for the frames. Both settings are saved in
 config.json and GUI presets and restored on resume.

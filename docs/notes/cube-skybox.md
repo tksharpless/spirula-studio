@@ -93,7 +93,9 @@ scores within run-to-run noise.
 The delta is `eng.bg_sky.cube_delta`, its Adam moments `cube_g1`/`cube_g2`,
 and the base `eng.bg_sky.cube_base`, so a resume or an export needs no image.
 A resume takes the format and sizes from the checkpoint. `background.webp`
-renders base plus delta. state.json's background mode is `cube`, with
+renders base plus delta, at least twice the larger face high
+([webp-export.md](webp-export.md)); the photo and video renderer draws a
+model's sky at the same size. state.json's background mode is `cube`, with
 `cube_size` and `cube_base_size`.
 
 A checkpoint holds one skybox format; a resume takes whichever it holds.
