@@ -106,7 +106,7 @@ static void _bg_drop_skybox(EngineBackground& bg, EngineBackground::Mode keep) {
 
 // Allocates the SH parameter table; slot 0 is the DC colour.
 void engine_init_background_sh(int sh_degree, int splat_transfer,
-                               bool splat_is_linear) {
+                               bool splat_is_linear, const float* start_coeffs) {
     if (sh_degree < 0 || sh_degree > 4)
         throw std::runtime_error("engine_init_background_sh: sh_degree must be in [0, 4]");
     auto& bg = engine().background;
@@ -126,6 +126,9 @@ void engine_init_background_sh(int sh_degree, int splat_transfer,
     bg.sh_coeffs.resize(PoolSlot::EngBgSkyShCoeffs, n);
     bg.sh_coeffs.zero();
     bg.sh_optim_initialized = false;
+    if (start_coeffs)
+        backend::memcpy_sync(bg.sh_coeffs.data_ptr(), start_coeffs, (size_t)n * 3 * sizeof(float),
+                             backend::MemcpyKind::HostToDevice);
 }
 
 void engine_init_background_sv(int cells, int version, int splat_transfer,

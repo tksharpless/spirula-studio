@@ -20,6 +20,41 @@ namespace fs = std::filesystem;
 
 namespace ckpt {
 
+constexpr int kShBasisMaxDegree = 4;
+
+void sh_basis(int degree, float3 dir, float* out) {
+    const float n = std::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+    const float x = n > 1e-12f ? dir.x / n : 0.0f, y = n > 1e-12f ? dir.y / n : 0.0f;
+    const float z = n > 1e-12f ? dir.z / n : 1.0f;
+    // Re and Im of (x + iy)^m, and Legendre over (1 - z^2)^(m/2), by recurrence.
+    float cm[kShBasisMaxDegree + 1], sm[kShBasisMaxDegree + 1];
+    cm[0] = 1.0f; sm[0] = 0.0f;
+    for (int m = 1; m <= degree; ++m) {
+        cm[m] = x * cm[m - 1] - y * sm[m - 1];
+        sm[m] = x * sm[m - 1] + y * cm[m - 1];
+    }
+    double pmm = 1.0;
+    for (int m = 0; m <= degree; ++m) {
+        if (m > 0) pmm *= 2 * m - 1;
+        double p2 = 0.0, p1 = 0.0;
+        for (int l = m; l <= degree; ++l) {
+            const double p = l == m ? pmm : l == m + 1 ? z * (2 * m + 1) * pmm
+                           : ((2 * l - 1) * z * p1 - (l + m - 1) * p2) / (l - m);
+            p2 = p1; p1 = p;
+            double ratio = 1.0;  // (l - m)! / (l + m)!
+            for (int k = l - m + 1; k <= l + m; ++k) ratio /= k;
+            const double k_lm = std::sqrt((2 * l + 1) / (4.0 * 3.14159265358979323846) * ratio);
+            if (m == 0) {
+                out[l * l + l] = (float)(k_lm * p);
+            } else {
+                const double s = (m & 1 ? -1.0 : 1.0) * std::sqrt(2.0) * k_lm * p;
+                out[l * l + l + m] = (float)(s * cm[m]);
+                out[l * l + l - m] = (float)(s * sm[m]);
+            }
+        }
+    }
+}
+
 float3 eval_sh_direction(int degree, float3 dir, float3 dc, const float3* coeffs) {
     float3 colors = make_float3(0.2820947917738781f * dc.x,
                                 0.2820947917738781f * dc.y,
@@ -263,6 +298,120 @@ bool export_skybox_webp(std::ostream& out, const Skybox& sky, int width, int hei
                                          color_matrix, y_up) &&
         spirula::encode_webp_lossless(rgb8.data(), rgb8.size(), width, height, 3, encoded, &tag) &&
         bool(out.write(reinterpret_cast<const char*>(encoded.data()), (std::streamsize)encoded.size()));
+}
+
+bool cube_from_equirectangular(const uint8_t* pixels, int width, int height, int channels,
+                               int size, int transfer, bool is_linear,
+                               std::vector<float>& out) {
+    if (!pixels || !equirect_size_ok(width, height) || (channels != 3 && channels != 4) ||
+        size < 1 || size > kCubeMaxSize)
+        return false;
+    float lut[256];
+    for (int v = 0; v < 256; ++v)
+        lut[v] = colorspace::display_to_working(v / 255.0f, (colorspace::Transfer)transfer,
+                                                is_linear) - 0.5f;
+    // Bilinear in the image, wrapping in longitude: equirect_dir inverted.
+    // Returns the weight of seen (alpha >= half) taps added into rgb.
+    auto sample = [&](float x, float y, float z, float* rgb) {
+        const float lon = std::atan2(x, z), lat = std::atan2(y, std::sqrt(x * x + z * z));
+        const float u = (lon / (2.0f * kPi) + 0.5f) * width - 0.5f;
+        const float v = std::clamp((0.5f - lat / kPi) * height - 0.5f, 0.0f, height - 1.0f);
+        const int i0 = (int)std::floor(u), j0 = std::min((int)v, height - 1);
+        const int j1 = std::min(j0 + 1, height - 1);
+        const float a = u - i0, b = v - j0;
+        const int ia = ((i0 % width) + width) % width, ib = (ia + 1) % width;
+        const int idx[4] = {j0 * width + ia, j0 * width + ib, j1 * width + ia, j1 * width + ib};
+        const float w[4] = {(1 - a) * (1 - b), a * (1 - b), (1 - a) * b, a * b};
+        float seen = 0.0f;
+        for (int q = 0; q < 4; ++q) {
+            const uint8_t* s = pixels + (size_t)idx[q] * channels;
+            if (channels == 4 && s[3] < 128) continue;
+            seen += w[q];
+            for (int c = 0; c < 3; ++c) rgb[c] += w[q] * lut[s[c]];
+        }
+        return seen;
+    };
+    // Texels the image never saw take a degree-2 fit of what it did see.
+    std::vector<float> fill;
+    if (channels == 4 && !sh_from_equirectangular(pixels, width, height, channels, 2, transfer,
+                                                  is_linear, fill))
+        fill.assign(27, 0.0f);
+    out.assign(18 * (size_t)size * size, 0.0f);
+    // 2x2 samples a texel, so a cube coarser than the image still averages it.
+#pragma omp parallel for schedule(static) num_threads(spirula::omp_threads())
+    for (int row = 0; row < 6 * size; ++row) {
+        const int face = row / size, j = row % size;
+        for (int i = 0; i < size; ++i) {
+            float* rgb = &out[3 * ((size_t)row * size + i)];
+            float seen = 0.0f;
+            for (int sj = 0; sj < 2; ++sj)
+                for (int si = 0; si < 2; ++si) {
+                    float x, y, z;
+                    cube_dir(face, (2.0f * i + 0.5f + si) / size - 1.0f,
+                             (2.0f * j + 0.5f + sj) / size - 1.0f, x, y, z);
+                    seen += sample(x, y, z, rgb);
+                }
+            if (seen > 1e-3f) {
+                for (int c = 0; c < 3; ++c) rgb[c] /= seen;
+            } else if (!fill.empty()) {
+                float x, y, z;
+                cube_dir(face, (2.0f * i + 1.0f) / size - 1.0f, (2.0f * j + 1.0f) / size - 1.0f,
+                         x, y, z);
+                const float3* f = reinterpret_cast<const float3*>(fill.data());
+                const float3 c = eval_sh_direction(2, make_float3(x, y, z), f[0], f + 1);
+                rgb[0] = c.x; rgb[1] = c.y; rgb[2] = c.z;
+            }
+        }
+    }
+    return true;
+}
+
+bool sh_from_equirectangular(const uint8_t* pixels, int width, int height, int channels,
+                             int degree, int transfer, bool is_linear,
+                             std::vector<float>& out) {
+    if (!pixels || !equirect_size_ok(width, height) || (channels != 3 && channels != 4) ||
+        degree < 0 || degree > 4)
+        return false;
+    const int K = (degree + 1) * (degree + 1);
+    float lut[256];
+    for (int v = 0; v < 256; ++v)
+        lut[v] = colorspace::display_to_working(v / 255.0f, (colorspace::Transfer)transfer,
+                                                is_linear) - 0.5f;
+    // Normal equations over a coarse grid, area-weighted; alpha 0 is unseen.
+    const int gw = std::min(width, 512), gh = std::min(height, 256);
+    std::vector<double> ata((size_t)K * K, 0.0), atb((size_t)K * 3, 0.0);
+    std::vector<float> b(K);
+    for (int gy = 0; gy < gh; ++gy) {
+        for (int gx = 0; gx < gw; ++gx) {
+            const int px = (int)(((gx + 0.5) / gw) * width), py = (int)(((gy + 0.5) / gh) * height);
+            const uint8_t* s = pixels + ((size_t)py * width + px) * channels;
+            if (channels == 4 && s[3] < 128) continue;
+            float d[3];
+            equirect_dir(px, py, width, height, false, d);
+            const double w = std::cos((0.5 - (py + 0.5) / height) * kPi);
+            sh_basis(degree, make_float3(d[0], d[1], d[2]), b.data());
+            for (int i = 0; i < K; ++i) {
+                for (int j = 0; j < K; ++j) ata[(size_t)i * K + j] += w * b[i] * b[j];
+                for (int c = 0; c < 3; ++c) atb[(size_t)i * 3 + c] += w * b[i] * lut[s[c]];
+            }
+        }
+    }
+    if (ata[0] <= 0.0) return false;
+    // A small ridge keeps directions no pixel saw near zero.
+    for (int i = 0; i < K; ++i) ata[(size_t)i * K + i] += 1e-4 * ata[0];
+    for (int col = 0; col < K; ++col) {  // Gauss-Jordan; the matrix is SPD
+        const double p = ata[(size_t)col * K + col];
+        for (int j = 0; j < K; ++j) ata[(size_t)col * K + j] /= p;
+        for (int c = 0; c < 3; ++c) atb[(size_t)col * 3 + c] /= p;
+        for (int r = 0; r < K; ++r) {
+            if (r == col) continue;
+            const double f = ata[(size_t)r * K + col];
+            for (int j = 0; j < K; ++j) ata[(size_t)r * K + j] -= f * ata[(size_t)col * K + j];
+            for (int c = 0; c < 3; ++c) atb[(size_t)r * 3 + c] -= f * atb[(size_t)col * 3 + c];
+        }
+    }
+    out.assign(atb.begin(), atb.end());
+    return true;
 }
 
 SkyImageFrame sky_image_frame(const fs::path& file, const uint8_t* data, size_t size) {

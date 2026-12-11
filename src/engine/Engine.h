@@ -327,8 +327,11 @@ void engine_init_background_color(const float color[3], int splat_transfer,
                                   bool splat_is_linear);
 // Skybox = SH(world ray dir); slot 0 is the DC color, and Adam updates the
 // whole table.
+// `start_coeffs`, when given, are the (degree + 1)^2 RGB rows to start from,
+// before the +0.5; else zeros.
 void engine_init_background_sh(
-    int sh_degree, int splat_transfer, bool splat_is_linear);
+    int sh_degree, int splat_transfer, bool splat_is_linear,
+    const float* start_coeffs = nullptr);
 bool engine_has_background_sh(int* out_degree = nullptr);
 // Skybox = a spherical Voronoi softmax over `cells` cells, seeded mid-grey on a
 // Fibonacci sphere; Adam updates sites, sharpness and colors at their own rates.

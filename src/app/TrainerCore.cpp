@@ -11,6 +11,7 @@
 #include "core/SphericalBeta.h"
 #include "core/SphericalVoronoi.h"
 #include "core/Cubemap.h"
+#include "checkpoint/BackgroundExport.h"
 #include "core/Tensor.h"
 #include "data/SceneTransform.h"
 #include "data/ViewingVolume.h"
@@ -45,6 +46,7 @@
 #include <ftw.h>
 #endif
 
+#include "external/stb_image.h"
 #include "external/stb_image_write.h"
 
 #include <algorithm>
@@ -257,6 +259,51 @@ private:
     bool identity_;
     Mat3f to_709_, from_709_;
 };
+
+// background_image as 8-bit RGBA, or throws naming the flag.
+static std::vector<uint8_t> load_background_image(const TrainConfig& c, int& w, int& h) {
+    int ch = 0;
+    uint8_t* px = stbi_load(c.background_image.c_str(), &w, &h, &ch, 4);
+    if (!px)
+        throw std::runtime_error(lfmt(lmsg::err_bad_flag_value,
+                                      {"--background-image", c.background_image}));
+    std::vector<uint8_t> out(px, px + (size_t)w * h * 4);
+    stbi_image_free(px);
+    return out;
+}
+
+// The cube skybox, its base from background_image when one is set: a face a
+// quarter of the image's width, which keeps its resolution at the equator.
+static void init_background_cube(const TrainConfig& c, int transfer, bool is_linear) {
+    std::vector<float> base;
+    int base_size = 0;
+    if (!c.background_image.empty()) {
+        int w = 0, h = 0;
+        const std::vector<uint8_t> px = load_background_image(c, w, h);
+        base_size = std::clamp(w / 4, 1, kCubeMaxSize);
+        if (!ckpt::cube_from_equirectangular(px.data(), w, h, 4, base_size, transfer, is_linear,
+                                             base))
+            throw std::runtime_error(lfmt(lmsg::err_bad_flag_value,
+                                          {"--background-image", c.background_image}));
+    }
+    engine_init_background_cube(c.background_cube_size, base_size,
+                                base.empty() ? nullptr : base.data(), transfer, is_linear);
+}
+
+// The SH skybox, from the least-squares fit of background_image when one is set.
+static void init_background_sh(const TrainConfig& c, int transfer, bool is_linear) {
+    std::vector<float> coeffs;
+    if (!c.background_image.empty()) {
+        int w = 0, h = 0;
+        const std::vector<uint8_t> px = load_background_image(c, w, h);
+        if (!ckpt::sh_from_equirectangular(px.data(), w, h, 4, c.background_sh_degree, transfer,
+                                           is_linear, coeffs))
+            throw std::runtime_error(lfmt(lmsg::err_bad_flag_value,
+                                          {"--background-image", c.background_image}));
+    }
+    engine_init_background_sh(c.background_sh_degree, transfer, is_linear,
+                              coeffs.empty() ? nullptr : coeffs.data());
+}
 
 // Suppress initial scales in sparse areas by capping against projected footprint.
 static void suppress_initial_scales(SeedSplats& s, int64_t n_distinct,
@@ -1873,12 +1920,9 @@ void TrainerSession::setup_engine_steps() {
                                   sv_version_of(cfg.background_skybox_format),
                                   (int)color.splat_transfer, color.splat_linear);
     else if (cfg.background_mode == "skybox" && cfg.background_skybox_format == "cube")
-        engine_init_background_cube(cfg.background_cube_size, 0, nullptr,
-                                    (int)color.splat_transfer, color.splat_linear);
+        init_background_cube(cfg, (int)color.splat_transfer, color.splat_linear);
     else if (cfg.background_mode == "skybox")
-        engine_init_background_sh(cfg.background_sh_degree,
-                                  (int)color.splat_transfer,
-                                  color.splat_linear);
+        init_background_sh(cfg, (int)color.splat_transfer, color.splat_linear);
     engine_init_background_suppression(
         background_suppression_from_name(cfg.background_transparency_suppression),
         (int)color.splat_transfer, color.splat_linear);

@@ -46,6 +46,59 @@ static void test_eval_sh_constant() {
           "DC only is direction-invariant");
 }
 
+// The general basis agrees with the hand-written one, and is orthonormal.
+static void test_sh_basis() {
+    const float3 dirs[3] = {make_float3(0.3f, -0.5f, 0.81f), make_float3(-0.9f, 0.2f, -0.1f),
+                            make_float3(0.1f, 0.95f, 0.3f)};
+    float b[25];
+    std::vector<float3> one(24, make_float3(0, 0, 0));
+    float worst = 0.0f;
+    for (const float3& d : dirs)
+        for (int deg = 1; deg <= 4; ++deg) {
+            ckpt::sh_basis(deg, d, b);
+            for (int k = 1; k < (deg + 1) * (deg + 1); ++k) {
+                one.assign(24, make_float3(0, 0, 0));
+                one[k - 1] = make_float3(1, 0, 0);
+                const float e = ckpt::eval_sh_direction(deg, d, make_float3(0, 0, 0), one.data()).x;
+                worst = std::max(worst, std::abs(e - b[k]));
+            }
+        }
+    check(worst < 1e-5f, "general SH basis matches the hand-written one");
+    std::vector<double> gram(25 * 25, 0.0);
+    const int n = 200;
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < 2 * n; ++j) {
+            const double th = (i + 0.5) * 3.14159265358979 / n, ph = (j + 0.5) * 3.14159265358979 / n;
+            ckpt::sh_basis(4, make_float3((float)(std::sin(th) * std::cos(ph)),
+                                          (float)(std::sin(th) * std::sin(ph)), (float)std::cos(th)), b);
+            const double w = std::sin(th) * (3.14159265358979 / n) * (3.14159265358979 / n);
+            for (int a = 0; a < 25; ++a)
+                for (int c = 0; c < 25; ++c) gram[a * 25 + c] += w * b[a] * b[c];
+        }
+    double off = 0.0;
+    for (int a = 0; a < 25; ++a)
+        for (int c = 0; c < 25; ++c) off = std::max(off, std::abs(gram[a * 25 + c] - (a == c)));
+    check(off < 1e-3, "SH basis is orthonormal");
+}
+
+// A degree-4 background rendered to an image fits back to about itself.
+static void test_sh_fit_roundtrip() {
+    std::vector<float3> coeffs(25, make_float3(0, 0, 0));
+    for (int k = 0; k < 25; ++k)
+        coeffs[k] = make_float3(0.3f / (1 + k), -0.2f / (1 + k), (k % 3 - 1) * 0.1f / (1 + k));
+    std::vector<uint8_t> rgb8;
+    check(ckpt::render_background_sh_equirectangular(coeffs.data(), 4, 512, 256, rgb8),
+          "degree-4 background renders");
+    std::vector<float> fit;
+    check(ckpt::sh_from_equirectangular(rgb8.data(), 512, 256, 3, 4, 0, false, fit),
+          "degree-4 fit succeeds");
+    float worst = 0.0f;
+    for (int k = 0; k < 25 && fit.size() == 75; ++k)
+        worst = std::max({worst, std::abs(fit[3 * k] - coeffs[k].x),
+                          std::abs(fit[3 * k + 1] - coeffs[k].y), std::abs(fit[3 * k + 2] - coeffs[k].z)});
+    check(fit.size() == 75 && worst < 0.01f, "degree-4 fit recovers the coefficients");
+}
+
 static void test_equirectangular_render() {
     std::vector<float3> coeffs(25, make_float3(0.0f, 0.0f, 0.0f));
     coeffs[0] = make_float3(0.5f, 0.5f, 0.5f);
@@ -294,6 +347,8 @@ static void test_state_tar_roundtrip() {
 
 int main() {
     test_eval_sh_constant();
+    test_sh_basis();
+    test_sh_fit_roundtrip();
     test_equirectangular_render();
     test_supersplat_frame();
     test_sky_image_frame();

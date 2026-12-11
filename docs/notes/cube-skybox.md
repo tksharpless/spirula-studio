@@ -13,8 +13,16 @@ CUDA launchers throw.
 (`core/Cubemap.h`). Both are stored before the +0.5, as the SH skybox is, so
 zeros are mid-grey.
 
-- `base` is fixed, and optional: `engine_init_background_cube` takes one,
-  and a checkpoint keeps it. Training starts without one.
+- `base` is fixed. It comes from `background_image`, an equirectangular
+  PNG or JPEG in the model's training axes (+Z at the centre, +X a quarter
+  turn right, +Y up: `background.webp` as written with
+  `background_export_y_up` off). Its 8-bit values go through the background
+  colour's display-to-working conversion (the gamut matrix is not inverted).
+  Its face is a quarter of the image's width, which keeps the image's
+  resolution at the equator; each texel averages 2x2 bilinear samples.
+  Pixels with alpha below half are unseen, and texels that see none take a
+  degree-2 SH fit of the rest. With no image there is no base. The `sh`
+  format starts from a least-squares SH fit of the same image.
 - `delta` is what trains: Adam at `background_cube_lr` (2e-3, constant) over
   a cube of `background_cube_size` (32) texels a face edge, 2.8 degrees a
   texel at 32.
@@ -68,6 +76,17 @@ The image lives in the alias arena as before
 ([vram-high-res.md](vram-high-res.md#the-skybox-lives-in-the-arena)): the
 forward renders into the tile-intersect phase, the backward renders again into
 the image-backward phase.
+
+## Sky behind the foreground
+
+A prior stacked from the photos has the nearby foreground baked in, a dark
+band around the sky. Where splats at a tree or roof edge turn partly
+transparent, that band shows through as dark fog and halos, and thinning
+distant splats only exposed more of it. `tools/background/extend_sky.py`
+fills the band with the nearest sky's colour, but only in front of content
+the SfM points put near the cameras, so distant houses keep theirs. On an
+outdoor capture it gave cleaner distant detail than the plain prior, at
+scores within run-to-run noise.
 
 ## Checkpoints and the viewer
 

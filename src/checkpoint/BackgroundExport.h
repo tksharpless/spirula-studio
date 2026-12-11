@@ -9,6 +9,9 @@
 
 namespace ckpt {
 
+// The (degree + 1)^2 real SH at `dir` (degree <= 4), index l * l + l + m,
+// signs as gsplat's.
+void sh_basis(int degree, float3 dir, float* out);
 float3 eval_sh_direction(int degree, float3 dir, float3 dc, const float3* coeffs);
 
 // color_matrix is an optional row-major working-gamut to Rec.709 transform.
@@ -41,6 +44,20 @@ struct Skybox {
     std::vector<float> data;  // SH: (degree + 1)^2 RGB rows; SV: 7 floats a cell; cube: delta
     std::vector<float> base;  // cube: the base
 };
+
+// A cube of face `size` from an 8-bit equirectangular image in training axes
+// (alpha below half unseen; unseen texels take a degree-2 SH fit), in the
+// working space before the +0.5, gamut not inverted.
+bool cube_from_equirectangular(const uint8_t* pixels, int width, int height, int channels,
+                               int size, int transfer, bool is_linear,
+                               std::vector<float>& out);
+
+// SH rows ((degree + 1)^2 RGB, as Skybox::data, degree <= 4) fitting the same
+// image by least squares, before the +0.5; pixels with alpha below half are
+// left out.
+bool sh_from_equirectangular(const uint8_t* pixels, int width, int height, int channels,
+                             int degree, int transfer, bool is_linear,
+                             std::vector<float>& out);
 
 bool render_skybox_equirectangular(const Skybox& sky, int width, int height,
                                    std::vector<uint8_t>& out_rgb8, int transfer = 0,
