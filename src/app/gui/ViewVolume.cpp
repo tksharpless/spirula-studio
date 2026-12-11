@@ -49,6 +49,7 @@ void ViewportPanel::set_viewing_volume(std::vector<dsparse::ViewBall> balls,
     _volume = std::move(balls);
     _volume_m2v = model_to_volume;
     _volume_from_ok = false;
+    adopt_volume_center();
     keep_in_volume();
 }
 

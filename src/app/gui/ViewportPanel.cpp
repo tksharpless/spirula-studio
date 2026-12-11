@@ -161,21 +161,53 @@ void ViewportPanel::set_centers(const dsparse::CenterTable* centers, bool has_ca
 
 int ViewportPanel::effective_center_mode() const {
     using M = dsparse::CenterMode;
-    if (_center_has_cameras) return _center_mode;
-    switch ((M)_center_mode) {
+    if (_center_mode == kVolumeCenter)
+        return !_volume.empty() ? kVolumeCenter : _centers_known ? effective_center_mode_of((int)M::CameraMedian) : 0;
+    return effective_center_mode_of(_center_mode);
+}
+
+int ViewportPanel::effective_center_mode_of(int mode) const {
+    using M = dsparse::CenterMode;
+    if (_center_has_cameras) return mode;
+    switch ((M)mode) {
         case M::CameraMedian: return (int)M::PointMedian;
         case M::CameraMean:
         case M::CameraFocus:  return (int)M::PointMean;
-        default:              return _center_mode;
+        default:              return mode;
     }
 }
 
 void ViewportPanel::center_shared(float out[3]) const {
+    const int mode = effective_center_mode();
+    if (mode == kVolumeCenter) {
+        shared_point(_volume_center, out);
+        return;
+    }
     if (!_centers_known) {
         out[0] = out[1] = out[2] = 0.0f;
         return;
     }
-    shared_point(_centers[_center_mode].data(), out);
+    shared_point(_centers[_center_mode == kVolumeCenter ? mode : _center_mode].data(), out);
+}
+
+void ViewportPanel::adopt_volume_center() {
+    double c[3];
+    if (!dsparse::viewing_volume_center(_volume, c)) {
+        if (_center_mode == kVolumeCenter) {
+            _center_mode = (int)dsparse::CenterMode::CameraMedian;
+            pivot_on_center();
+        }
+        return;
+    }
+    double m[3];
+    _volume_m2v.inverse().apply(c, m);
+    for (int k = 0; k < 3; k++) _volume_center[k] = (float)m[k];
+    // The default with a volume; a view still at home is framed about it.
+    const bool at_home = same_pose(_cam, _home);
+    _center_mode = kVolumeCenter;
+    _auto_center = false;
+    if (at_home) reset_pose(_home_dist);
+    else pivot_on_center();
 }
 
 void ViewportPanel::compute_framing(const spirula::TrainerSession& session) {
@@ -1768,9 +1800,10 @@ void ViewportPanel::draw_options(bool engine) {
             }
             ui::help_on_hover(msg::viewport_stay_inside_help);
         }
-        if (_centers_known) {
+        if (_centers_known || !_volume.empty()) {
             namespace fld = spirula::i18n::msg::field;
             auto center_label = [](int mode) -> const char* {
+                if (mode == kVolumeCenter) return msg::viewport_center_volume.get();
                 const spirula::i18n::Msg* m =
                     fld::choice_label("scene_center", dsparse::kCenterModeNames[mode]);
                 return m ? m->get() : dsparse::kCenterModeNames[mode];
@@ -1783,8 +1816,10 @@ void ViewportPanel::draw_options(bool engine) {
             field();
             if (ui::BeginComboRaw(ui::detail::label(msg::viewport_center),
                                   center_label(effective_center_mode()))) {
-                for (int i = 0; i < dsparse::kNumCenterModes; i++) {
-                    if (!_center_has_cameras && is_camera_mode(i)) continue;
+                for (int i = 0; i <= kVolumeCenter; i++) {
+                    if (i == kVolumeCenter ? _volume.empty()
+                                           : !_centers_known || (!_center_has_cameras && is_camera_mode(i)))
+                        continue;
                     if (ui::SelectableRaw(center_label(i), i == _center_mode) &&
                         i != _center_mode) {
                         _center_mode = i;

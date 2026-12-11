@@ -330,6 +330,12 @@ private:
     // The mode the menu shows: the point statistic a camera one fell back to
     // when there are no cameras.
     int effective_center_mode() const;
+    int effective_center_mode_of(int mode) const;
+    // The centre menu's entry after the dataset's: the viewing volume's
+    // centre (ViewVolume.cpp), the default once a volume arrives.
+    static constexpr int kVolumeCenter = dsparse::kNumCenterModes;
+    float _volume_center[3] = {0, 0, 0};   // model frame
+    void adopt_volume_center();
     // Frame the scene only when a different dataset arrives; a preview ->
     // engine transition on the same dataset keeps the navigated pose and
     // intrinsics (no jump when training starts).

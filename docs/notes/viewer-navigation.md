@@ -90,8 +90,9 @@ model still looks right: the cameras' hull scaled 1.25 times about their
 centroid, plus a tenth of the typical point-to-camera distance, covered by at
 most 64 balls (`build_viewing_volume`, `data/ViewingVolume.h`). Training
 builds it from the parsed cameras and SfM points and saves it once beside the
-dataset as `bubbles.ply` (ASCII x, y, z, radius, dataset frame), reusing one
-already there; `run.json` names it under `bubbles`. Each saved .ply records
+dataset as `bubbles.ply` (ASCII x, y, z, radius, dataset frame) with the
+dataset's up as `comment spirula_up`, reusing one already there (and adding
+the up to one without); `run.json` names it under `bubbles`. Each saved .ply records
 the balls too, as `comment spirula_view_ball x y z r` in the frame the file
 reads back in, and the editor's moves and exports carry them.
 
@@ -99,7 +100,13 @@ A splat model with a volume gets a **stay in viewing volume** checkbox, off by
 default, in all three viewers: the app (under Navigation; the header's balls,
 else the run's `bubbles.ply`), the training web viewer (from `/scene`) and the
 standalone viewer (from the header). Point clouds, meshes, dataset previews
-and the training viewport never offer it.
+and the training viewport never offer it. The standalone viewer takes a
+dataset's `bubbles.ply` dropped on a model from an older run, placed by the
+run's `scene_transform.json`, and adopts its up when the model records none.
+
+With a volume, each viewer's Center menu gains **viewing volume center**, the
+volume-weighted mean of the balls, and picks it; a view still at home is
+framed about it.
 
 While it is on, an eye that leaves the union after any move goes to the
 nearest point of a ball, so the camera slides along the boundary; a step

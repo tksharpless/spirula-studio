@@ -3843,6 +3843,16 @@ SS_MSG(viewport_center,
     PT("centro"),        IT("centro"),       NL("centrum"),      RU("центр"),
     TR("merkez"));
 
+SS_MSG(viewport_center_volume,
+    EN("viewing volume center"),       JA("撮影範囲の中心"),
+    ZH_HANS("拍摄范围中心"),            ZH_HANT("拍攝範圍中心"),
+    KO("촬영 범위 중심"),               DE("Mitte des Aufnahmebereichs"),
+    FR("centre du volume de prise de vue"),
+    ES("centro del volumen de captura"),
+    PT("centro do volume de captura"), IT("centro del volume di ripresa"),
+    NL("midden van het opnamevolume"),
+    RU("центр объёма съёмки"),         TR("çekim hacminin merkezi"));
+
 SS_MSG(viewport_center_help,
     EN("The point the view orbits about and Reset view frames: a statistic of the cameras or of the points, or the model's own origin. This moves only the view, never the model."),
     JA("視点が回転する中心であり、ビューのリセットで画面に収める点です。カメラまたは点の統計値か、モデル自身の原点を選びます。動くのは視点だけで、モデルは動きません。"),

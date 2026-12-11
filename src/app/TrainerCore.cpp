@@ -982,8 +982,15 @@ void TrainerSession::adopt_viewing_volume() {
     if (!fs::is_directory(dir, ec)) dir = dir.parent_path();
     const fs::path path = dir / "bubbles.ply";
     std::vector<dsparse::ViewBall> balls;
+    const double up[3] = {scene_up[0], scene_up[1], scene_up[2]};
     if (fs::is_regular_file(path, ec)) {
-        balls = dsparse::read_viewing_volume(path);
+        bool has_up = false;
+        balls = dsparse::read_viewing_volume(path, nullptr, &has_up);
+        // One from before the up was filed gets it, for viewers of older runs.
+        if (!balls.empty() && !has_up) {
+            const std::string text = dsparse::viewing_volume_ply(balls, up);
+            write_file_atomic(path, text.data(), text.size());
+        }
     } else if (ds.points.num() > 0) {
         std::vector<double> cams, points;
         for (int64_t i = 0; i < ds.num_cameras; i++)
@@ -993,7 +1000,7 @@ void TrainerSession::adopt_viewing_volume() {
             for (int a = 0; a < 3; a++) points.push_back(ds.points.xyz[i + a] + ds.center[a]);
         balls = dsparse::build_viewing_volume(cams, points);
         if (!balls.empty()) {
-            const std::string text = dsparse::viewing_volume_ply(balls);
+            const std::string text = dsparse::viewing_volume_ply(balls, up);
             write_file_atomic(path, text.data(), text.size());
         }
     }

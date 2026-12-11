@@ -23,9 +23,12 @@ struct ViewBall {
 };
 
 // An ASCII PLY with vertex properties x, y, z and radius, in any order; empty
-// when the file is missing or not that.
-inline std::vector<ViewBall> read_viewing_volume(const std::filesystem::path& path) {
+// when the file is missing or not that. `up`, when given, gets the dataset's
+// up from a "comment spirula_up" line, else stays as it was.
+inline std::vector<ViewBall> read_viewing_volume(const std::filesystem::path& path,
+                                                 double* up = nullptr, bool* has_up = nullptr) {
     std::vector<ViewBall> out;
+    if (has_up) *has_up = false;
     std::ifstream f(path, std::ios::binary);
     std::string line;
     if (!f || !std::getline(f, line) || line.rfind("ply", 0) != 0) return out;
@@ -38,6 +41,16 @@ inline std::vector<ViewBall> read_viewing_volume(const std::filesystem::path& pa
         std::string word, a, b;
         s >> word;
         if (word == "format") { s >> a; ascii = a == "ascii"; }
+        else if (word == "comment" && s >> a && a == "spirula_up") {
+            double u[3];
+            if (s >> u[0] >> u[1] >> u[2]) {
+                const double n = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+                if (n > 1e-9 && std::isfinite(n)) {
+                    if (up) for (int k = 0; k < 3; k++) up[k] = u[k] / n;
+                    if (has_up) *has_up = true;
+                }
+            }
+        }
         else if (word == "element") {
             s >> a >> count;
             in_vertex = a == "vertex";
@@ -203,14 +216,29 @@ inline std::vector<ViewBall> build_viewing_volume(const std::vector<double>& cam
     return out;
 }
 
-// The ASCII PLY read_viewing_volume reads, as text.
-inline std::string viewing_volume_ply(const std::vector<ViewBall>& balls) {
+// The volume-weighted mean of the balls' centres: a pivot inside the union for
+// the volumes build_viewing_volume makes; false when there are none.
+inline bool viewing_volume_center(const std::vector<ViewBall>& balls, double c[3]) {
+    double w = 0, s[3] = {0, 0, 0};
+    for (const ViewBall& b : balls) {
+        const double v = b.r * b.r * b.r;
+        for (int k = 0; k < 3; k++) s[k] += v * b.c[k];
+        w += v;
+    }
+    if (!(w > 0)) return false;
+    for (int k = 0; k < 3; k++) c[k] = s[k] / w;
+    return true;
+}
+
+// The ASCII PLY read_viewing_volume reads, as text, with the dataset's up.
+inline std::string viewing_volume_ply(const std::vector<ViewBall>& balls, const double* up = nullptr) {
     std::ostringstream ply;
-    ply << "ply\nformat ascii 1.0\ncomment spirula viewing-volume bubbles, dataset frame\n"
-        << "element vertex " << balls.size() << "\n"
+    ply.precision(7);
+    ply << "ply\nformat ascii 1.0\ncomment spirula viewing-volume bubbles, dataset frame\n";
+    if (up) ply << "comment spirula_up " << up[0] << ' ' << up[1] << ' ' << up[2] << "\n";
+    ply << "element vertex " << balls.size() << "\n"
         << "property float x\nproperty float y\nproperty float z\n"
         << "property float radius\nend_header\n";
-    ply.precision(7);
     for (const ViewBall& b : balls) ply << b.c[0] << ' ' << b.c[1] << ' ' << b.c[2] << ' ' << b.r << '\n';
     return ply.str();
 }

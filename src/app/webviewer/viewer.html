@@ -1008,6 +1008,7 @@ const CENTER_LABELS = {
   "camera-focus": "Camera focus",
   "point-mean": "Point cloud mean",
   "camera-mean": "Camera position mean",
+  "volume": "Viewing volume center",
 };
 
 async function fetchScene() {
@@ -1027,6 +1028,19 @@ async function fetchScene() {
     $("nav-mode").value = Nav.mode;
     showHint(hintFor(Nav.mode));
     Scene.mode = Scene.hasCameras && j.orbit_navigation && j.focus_pivot ? 3 : 2;
+    // The viewing volume's centre (volume-weighted mean of the balls) follows
+    // the dataset's, and is the default where there is one.
+    let w = 0;
+    const c = [0, 0, 0];
+    for (const b of Volume.balls) {
+      const v = b[3] ** 3;
+      for (let k = 0; k < 3; k++) c[k] += v * b[k];
+      w += v;
+    }
+    if (w > 0) {
+      Scene.modes.push({ name: "volume", center: c.map(x => x / w) });
+      Scene.mode = Scene.modes.length - 1;
+    }
   } catch (e) {
     // A server without /scene (an older build) keeps the model origin.
     Scene.modes = [];

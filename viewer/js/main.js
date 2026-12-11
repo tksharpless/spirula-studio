@@ -103,9 +103,10 @@ async function boot() {
   const bubblesUrl = params.get('bubbles');
   if (bubblesUrl && model?.type === 'splat') {
     try {
-      const st = await fetch(url.slice(0, url.lastIndexOf('/') + 1) + 'scene_transform.json');
+      // Small files a run or dataset may rewrite: revalidated, never stale.
+      const st = await fetch(url.slice(0, url.lastIndexOf('/') + 1) + 'scene_transform.json', { cache: 'no-cache' });
       if (st.ok) volume.trainFromWorld = await readTrainFromWorld(new File([await st.blob()], 'scene_transform.json'));
-      const b = await fetch(bubblesUrl);
+      const b = await fetch(bubblesUrl, { cache: 'no-cache' });
       if (!b.ok) throw new Error(`${b.status} ${bubblesUrl}`);
       await attachBubbles(new File([await b.blob()], BUBBLES));
     } catch (e) { showToast('Viewing volume: ' + e.message); }
@@ -171,7 +172,7 @@ window.__viewer = {
   sphereToEquirect: (w) => renderer.sphereToEquirect(w),
   get dataset() { return dataset; },
   // [cx, cy, cz, radius] of the loaded model about the chosen centering
-  get fit() { return model && model.type === 'dataset' ? dsFitSphere(opts.centerMode) : fitSphere(opts.centerMode); },
+  get fit() { return model && model.type === 'dataset' ? dsFitSphere(opts.centerMode) : splatFit(opts.centerMode); },
   viewFromCamera: (i) => viewFromCamera(i),
   pickCamera: (px, py) => pickCamera(px, py),
 };
@@ -233,12 +234,26 @@ function upTransform() {
 const volume = { balls: [], on: false, from: null,
   // The loaded splat model's: its training frame from the dataset's
   // (scene_transform.json beside it) and whether it is stored Y-up.
-  trainFromWorld: null, yUp: false };
+  trainFromWorld: null, yUp: false, center: null };
 function setVolume(balls) {
   volume.balls = balls;
   volume.from = null;
   const row = $('stay-inside-row');
   if (row) row.style.display = balls.length ? '' : 'none';
+  // The volume-weighted mean of the balls: the default centre with a volume.
+  let w = 0;
+  const c = [0, 0, 0];
+  for (const b of balls) {
+    const v = b[3] ** 3;
+    for (let k = 0; k < 3; k++) c[k] += v * b[k];
+    w += v;
+  }
+  volume.center = w > 0 ? c.map(x => x / w) : null;
+  const option = $('center-mode')?.querySelector(`option[value="${VOLUME_CENTER}"]`);
+  if (option) option.disabled = !volume.center;
+  if (volume.center) opts.centerMode = VOLUME_CENTER;
+  else if (opts.centerMode === VOLUME_CENTER) opts.centerMode = 1;
+  if ($('center-mode')) $('center-mode').value = String(opts.centerMode);
 }
 function keepInVolume() {
   if (!volume.on || !volume.balls.length || camera.model === 'orthographic') return;
@@ -267,8 +282,8 @@ function keepInVolume() {
 const BUBBLES = 'bubbles.ply';
 const isBubbles = (path) => path.toLowerCase().split('/').pop() === BUBBLES;
 
-// A dataset's bubbles.ply (ASCII x, y, z, radius in any order, dataset frame)
-// in the model's stored frame, by its scene_transform.json (else as is).
+// A dataset's bubbles.ply (ASCII x, y, z, radius in any order, and its up;
+// dataset frame) in the model's stored frame, by its scene_transform.json.
 async function bubblesInModel(file) {
   const text = await file.text();
   const end = text.indexOf('end_header');
@@ -278,7 +293,12 @@ async function bubblesInModel(file) {
   if (at.some(i => i < 0)) throw new Error('bubbles.ply needs x, y, z and radius');
   const T = volume.trainFromWorld;
   const stored = v => volume.yUp ? [-v[0], -v[2], -v[1]] : v;
-  return text.slice(text.indexOf('\n', end) + 1).split('\n').map(l => l.trim().split(/\s+/).map(Number))
+  const u = /^comment spirula_up (\S+) (\S+) (\S+)\s*$/m.exec(text.slice(0, end));
+  let up = u ? [+u[1], +u[2], +u[3]] : null;
+  if (up && T) up = [0, 1, 2].map(k => T.R[k][0] * up[0] + T.R[k][1] * up[1] + T.R[k][2] * up[2]);
+  const n = up ? Math.hypot(...up) : 0;
+  up = n > 1e-6 ? stored(up.map(x => x / n)) : null;
+  const balls = text.slice(text.indexOf('\n', end) + 1).split('\n').map(l => l.trim().split(/\s+/).map(Number))
     .filter(v => v.length >= props.length && at.every(i => isFinite(v[i])) && v[at[3]] > 0)
     .map(v => {
       let c = at.slice(0, 3).map(i => v[i]), r = v[at[3]];
@@ -288,6 +308,7 @@ async function bubblesInModel(file) {
       }
       return [...stored(c), r];
     });
+  return { balls, up };
 }
 
 // train_from_world of a run's scene_transform.json, or null.
@@ -300,10 +321,14 @@ async function readTrainFromWorld(file) {
 }
 
 // A bubbles.ply dropped on a loaded splat model becomes its viewing volume.
+// Its up stands in for one the model does not record; either way the view is
+// framed again about the volume's centre.
 async function attachBubbles(file) {
-  const balls = await bubblesInModel(file);
+  const { balls, up } = await bubblesInModel(file);
   if (!balls.length) throw new Error('bubbles.ply holds no balls');
+  if (up && !opts.fileUp) setRecordedUp(up);
   setVolume(balls);
+  fitModel();
   showToast(`Viewing volume: ${balls.length} balls${volume.trainFromWorld ? '' : ' (no scene_transform.json: dataset frame)'}`, false);
 }
 
@@ -358,7 +383,7 @@ async function plyViewHints(file, yUp) {
 function fitModel() {
   if (!model) return;
   if (model.type === 'dataset') { if (dataset) fitDataset(dsFitSphere(opts.centerMode)); return; }
-  const fs = fitSphere(opts.centerMode);        // [cx,cy,cz, medianDist] (native frame)
+  const fs = splatFit(opts.centerMode);         // [cx,cy,cz, medianDist] (native frame)
   const c = mat3.mulVec(upTransform(), [fs[0], fs[1], fs[2]]);
   const r = 2.0 * fs[3] || 1;
   opts.gridRadius = r;
@@ -382,15 +407,23 @@ function setCenterMode(mode) {
   if (mode === opts.centerMode) return;
   opts.centerMode = mode;
   if (!model) return;
-  const fs = model.type === 'dataset' ? dsFitSphere(mode) : fitSphere(mode);
+  const fs = model.type === 'dataset' ? dsFitSphere(mode) : splatFit(mode);
   recenterAt(mat3.mulVec(upTransform(), [fs[0], fs[1], fs[2]]));
 }
 const CAMERA_CENTER_MODES = { 2: 1, 3: 4, 5: 4 };   // camera mode -> its point fallback
+const VOLUME_CENTER = 6;   // after the dataset's modes: the viewing volume's centre
+// The WASM fit, with the volume's centre as a seventh centre.
+function splatFit(mode) {
+  if (mode !== VOLUME_CENTER) return fitSphere(mode);
+  const fs = fitSphere(1);
+  return volume.center ? [...volume.center, fs[3]] : fs;
+}
 // Camera modes fall back to point statistics when no camera poses exist.
 function syncCenterMenu() {
   const sel = $('center-mode');
   const hasCameras = !!(model?.type === 'dataset' && dataset?.cameras.length);
-  for (const o of sel.options) o.disabled = !hasCameras && (+o.value in CAMERA_CENTER_MODES);
+  for (const o of sel.options)
+    o.disabled = +o.value === VOLUME_CENTER ? !volume.center : !hasCameras && (+o.value in CAMERA_CENTER_MODES);
   if (!hasCameras && opts.centerMode in CAMERA_CENTER_MODES) {
     opts.centerMode = CAMERA_CENTER_MODES[opts.centerMode];
     sel.value = String(opts.centerMode);
@@ -585,9 +618,6 @@ async function loadSingleModel(entries) {
   const st = dir !== null && entries.find(e => e.path.toLowerCase() === dir + 'scene_transform.json');
   volume.trainFromWorld = st ? await readTrainFromWorld(await st.getFile()) : null;
   setVolume(hints.balls);
-  if (!hints.balls.length && bubbles && res.kind === 'splat') {
-    try { await attachBubbles(await bubbles.getFile()); } catch (e) { showToast('Viewing volume: ' + e.message); }
-  }
   const firstModel = !model;
   if (dataset) { try { dsFree(); } catch {} }   // release the retained point cloud
   dataset = null;
@@ -621,7 +651,7 @@ async function loadSingleModel(entries) {
   // model (e.g. dropping the mesh of the same object after a splat) keeps
   // the current view. The scene scale (move/zoom speed) is still refreshed.
   if (firstModel) fitModel();
-  else { const fs = fitSphere(opts.centerMode); nav._sceneScale = 2.0 * fs[3] || 1; opts.gridRadius = nav._sceneScale; }
+  else { const fs = splatFit(opts.centerMode); nav._sceneScale = 2.0 * fs[3] || 1; opts.gridRadius = nav._sceneScale; }
   lastSortDir = [0,0,0]; lastSortMode = -1;
   if (model.type === 'splat') maybeSort(true);   // initial order, synchronous
   histCache.clear();
@@ -631,6 +661,9 @@ async function loadSingleModel(entries) {
   $('st-file').textContent = name.length>22 ? '…'+name.slice(-21) : name;
   setStatus(model.type==='splat' ? 'Splat model loaded' : 'Mesh loaded', 'ok');
   await modelBackground(entries);
+  if (!hints.balls.length && bubbles && res.kind === 'splat') {
+    try { await attachBubbles(await bubbles.getFile()); } catch (e) { showToast('Viewing volume: ' + e.message); }
+  }
   dirty = true;
 }
 
