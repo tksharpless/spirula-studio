@@ -373,6 +373,8 @@ struct BackgroundStepConfig {
     float    lr_sv_color     = 0.0f;
     float    lr_sv_site      = 0.0f;
     float    lr_sv_sharpness = 0.0f;
+    float    lr_cube         = 0.0f;
+    float    cube_smooth     = 0.0f;   // Laplacian weight on the cube's delta
     float    randomize_weight = 0.0f;
     uint32_t seed             = 0;
     bool     match_luminance  = false;   // randomized draw ^ per-image power

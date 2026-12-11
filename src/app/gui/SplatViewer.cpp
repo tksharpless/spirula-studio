@@ -469,6 +469,13 @@ void SplatViewer::run(std::string path) {
                     engine_scene_set_background_sv(_pending_slot, sky.size, sky.sv_version,
                                                    TorchTensorView(bg_ptr, 4, {n_bg}),
                                                    bg_transfer, bg_is_linear);
+                else if (sky.format == ckpt::Skybox::Format::Cube)
+                    engine_scene_set_background_cube(
+                        _pending_slot, sky.size, TorchTensorView(bg_ptr, 4, {n_bg}),
+                        sky.base_size,
+                        TorchTensorView((uint64_t)(uintptr_t)sky.base.data(), 4,
+                                        {(int64_t)sky.base.size()}),
+                        bg_transfer, bg_is_linear);
                 else
                     engine_scene_set_background_sh(_pending_slot, sky.size,
                                                    TorchTensorView(bg_ptr, 4, {n_bg / 3, 3LL}),

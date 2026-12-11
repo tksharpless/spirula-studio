@@ -1,5 +1,5 @@
-// Engine background blending: a base fill (black / color / SH or spherical
-// Voronoi skybox) and an optional randomized draw, both through the appearance
+// Engine background blending: a base fill (black / color / SH, spherical
+// Voronoi or cube skybox) and an optional randomized draw, both through the appearance
 // chain kernel. The fused path runs it with PPISP and the encode; the
 // per-stage path runs it alone, out of place on fwd.renders.rgb, keeping the
 // pre-blend buffer for a backward that rewrites v_render_rgb and ADDS into
@@ -15,6 +15,8 @@
 #include "kernels/background/BackgroundImage.cuh"
 #include "kernels/background/BackgroundSphericalHarmonics.cuh"
 #include "kernels/background/BackgroundSphericalVoronoi.cuh"
+#include "kernels/background/BackgroundCube.cuh"
+#include "core/Cubemap.h"
 #include "core/ColorSpace.h"
 #include "kernels/pixelwise/PixelWise.cuh"
 #include "kernels/optim/Optimizer.cuh"
@@ -90,6 +92,16 @@ static void _bg_drop_skybox(EngineBackground& bg, EngineBackground::Mode keep) {
         bg.sv_cells = 0;
         bg.sv_optim_initialized = false;
     }
+    if (keep != EngineBackground::Mode::Cube) {
+        for (PoolSlot slot : {PoolSlot::EngBgSkyCubeDelta, PoolSlot::EngBgSkyCubeBase,
+                              PoolSlot::EngBgSkyCubeG1, PoolSlot::EngBgSkyCubeG2,
+                              PoolSlot::EngBgSkyCubeVis})
+            pool.free(slot);
+        bg.cube_delta = bg.cube_base = bg.cube_g1 = bg.cube_g2 = bg.cube_vis =
+            DeviceVector<float>{};
+        bg.cube_size = bg.cube_base_size = 0;
+        bg.cube_optim_initialized = false;
+    }
 }
 
 // Allocates the SH parameter table; slot 0 is the DC colour.
@@ -136,6 +148,35 @@ void engine_init_background_sv(int cells, int version, int splat_transfer,
     backend::memcpy_sync(bg.sv_params.data_ptr(), host.data(), host.size() * sizeof(float),
                          backend::MemcpyKind::HostToDevice);
     bg.sv_optim_initialized = false;
+}
+
+void engine_init_background_cube(int size, int base_size, const float* base,
+                                  int splat_transfer, bool splat_is_linear) {
+    if (size < 1 || size > kCubeMaxSize || base_size < 0 || base_size > kCubeMaxSize)
+        throw std::runtime_error("engine_init_background_cube: size must be in [1, " +
+                                 std::to_string(kCubeMaxSize) + "]");
+    auto& bg = engine().background;
+    _bg_drop_skybox(bg, EngineBackground::Mode::Cube);
+    bg.mode            = EngineBackground::Mode::Cube;
+    bg.enabled         = true;
+    bg.cube_size       = size;
+    bg.cube_base_size  = base_size;
+    bg.splat_transfer  = splat_transfer;
+    bg.splat_is_linear = splat_is_linear;
+    bg.cube_delta.resize(PoolSlot::EngBgSkyCubeDelta, 18LL * size * size);
+    bg.cube_delta.zero();
+    bg.cube_vis.resize(PoolSlot::EngBgSkyCubeVis, 12LL * size * size);
+    bg.cube_vis.zero();
+    if (base_size > 0) {
+        const int64_t n = 18LL * base_size * base_size;
+        bg.cube_base.resize(PoolSlot::EngBgSkyCubeBase, n);
+        if (base)
+            backend::memcpy_sync(bg.cube_base.data_ptr(), base, n * sizeof(float),
+                                 backend::MemcpyKind::HostToDevice);
+        else
+            bg.cube_base.zero();
+    }
+    bg.cube_optim_initialized = false;
 }
 
 
@@ -185,6 +226,14 @@ void _ensure_bg_skybox_optim_state() {
         bg.sv_g1.resize(PoolSlot::EngBgSkySvG1, n); bg.sv_g1.zero();
         bg.sv_g2.resize(PoolSlot::EngBgSkySvG2, n); bg.sv_g2.zero();
         bg.sv_optim_initialized = true;
+        return;
+    }
+    if (bg.mode == EngineBackground::Mode::Cube && !bg.cube_optim_initialized) {
+        const int64_t n = bg.cube_delta.size();
+        if (n == 0) return;
+        bg.cube_g1.resize(PoolSlot::EngBgSkyCubeG1, n); bg.cube_g1.zero();
+        bg.cube_g2.resize(PoolSlot::EngBgSkyCubeG2, n); bg.cube_g2.zero();
+        bg.cube_optim_initialized = true;
         return;
     }
     if (bg.sh_optim_initialized) return;
@@ -264,6 +313,14 @@ static void _bg_render_skybox(DeviceTensor3D<float3>& img, PoolSlot slot, bool w
             W, H, engine().camera.model_str, engine().camera.distortion_str,
             bg.sh_degree, vs.viewmats, vs.intrins, vs.dist_coeffs,
             vs.sh_coeffs, _dt3d_tv(img));
+        return;
+    }
+    if (bg.mode == EngineBackground::Mode::Cube) {
+        render_background_cube_forward(
+            W, H, engine().camera.model_str, engine().camera.distortion_str, vs.viewmats,
+            vs.intrins, vs.dist_coeffs, bg.cube_base_size,
+            bg.cube_base_size ? _dv_tv(bg.cube_base) : _tv_null(), bg.cube_size,
+            _dv_tv(bg.cube_delta), _dt3d_tv(img));
         return;
     }
     TorchTensorView lse = _tv_null();
@@ -347,6 +404,7 @@ void _engine_background_chain_params(AppearanceChainParams& p) {
         p.bg_color[2] = bg.color.z;
     } else if ((bg.mode == EngineBackground::Mode::Sh ||
                 bg.mode == EngineBackground::Mode::Sv ||
+                bg.mode == EngineBackground::Mode::Cube ||
                 bg.mode == EngineBackground::Mode::Image) && !(draw && !p.bg_mask)) {
         // A draw with no mask to keep it out covers every pixel, so the skybox
         // shows nowhere and gets no gradient. Read by this forward's chain only.
@@ -408,12 +466,15 @@ void _engine_background_skybox_backward(const AppearanceChainParams& p,
                                         const float* v_render_rgb) {
     auto& bg = engine().background;
     const bool sv = bg.mode == EngineBackground::Mode::Sv;
-    if (!sv && bg.mode != EngineBackground::Mode::Sh) return;
+    const bool cube = bg.mode == EngineBackground::Mode::Cube;
+    if (!sv && !cube && bg.mode != EngineBackground::Mode::Sh) return;
     // Zeroed even when the forward left the skybox out: the optimizer reads it.
-    const int64_t n = sv ? bg.sv_params.size() : bg.sh_coeffs.size() * 3;
+    const int64_t n = sv ? bg.sv_params.size()
+                    : cube ? bg.cube_delta.size() : bg.sh_coeffs.size() * 3;
     if (n == 0) return;
     float* v_params = DevicePool::global().acquire<float>(
-        sv ? PoolSlot::EngBgSkyVSv : PoolSlot::EngBgSkyVSh, (size_t)n);
+        sv ? PoolSlot::EngBgSkyVSv : cube ? PoolSlot::EngBgSkyVCube : PoolSlot::EngBgSkyVSh,
+        (size_t)n);
     backend::memset_async(v_params, 0, n * sizeof(float), backend::kDefaultStream);
     if (p.bg != AppearanceBg::Image) return;
 
@@ -436,6 +497,13 @@ void _engine_background_skybox_backward(const AppearanceChainParams& p,
             bg.sv_version, vs.viewmats, vs.intrins, vs.dist_coeffs, _dv_tv(bg.sv_params),
             image, _sv_lse_tv(bg.bwd_lse, C_batch, H, W), grad,
             TorchTensorView((uint64_t)v_params, 4, {n}));
+        return;
+    }
+    if (cube) {
+        render_background_cube_backward(
+            W, H, engine().camera.model_str, engine().camera.distortion_str, vs.viewmats,
+            vs.intrins, vs.dist_coeffs, bg.cube_size, image, grad,
+            TorchTensorView((uint64_t)v_params, 4, {n}), _dv_tv(bg.cube_vis));
         return;
     }
     render_background_sh_backward(
@@ -498,6 +566,23 @@ static void _engine_background_sv_optim_step(int step, const BackgroundStepConfi
     }
 }
 
+// The delta's Laplacian, then Adam over it.
+static void _engine_background_cube_optim_step(int step, const BackgroundStepConfig& cfg) {
+    auto& bg = engine().background;
+    _ensure_bg_skybox_optim_state();
+    const int64_t n = bg.cube_delta.size();
+    if (n == 0 || n != 18LL * bg.cube_size * bg.cube_size || cfg.lr_cube <= 0.0f) return;
+    float* v = DevicePool::global().acquire<float>(PoolSlot::EngBgSkyVCube, (size_t)n);
+    const TorchTensorView v_tv((uint64_t)v, 4, {n});
+    background_cube_smooth_grad(bg.cube_size, _dv_tv(bg.cube_delta), cfg.cube_smooth, v_tv);
+    DeviceVector<int32_t> no_per_splat_steps;
+    fused_adam_step(
+        n, _flat_fnd(bg.cube_delta.data_ptr(), n), _flat_fnd(v, n),
+        _flat_fnd(bg.cube_g1.data_ptr(), n), _flat_fnd(bg.cube_g2.data_ptr(), n), cfg.lr_cube,
+        step + 1, no_per_splat_steps, /*l2_reg=*/0.0f, /*l2_reg_offset=*/0.0f, SbOptimCells{},
+        /*grad_scale=*/1.0f, /*zero_grad=*/false);
+}
+
 // ============================================================================
 // Optimizer step: Adam over the skybox. SH: the DC slot uses lr_dc, slots 1+
 // lr_sh, reading the `eng.bg_sky.v_sh` gradient the backward hook filled.
@@ -508,6 +593,10 @@ void engine_background_optim_step(int step, const BackgroundStepConfig& cfg) {
     StepTimingScope timing(StepPart::Background, StepScale::Fixed);
     if (bg.mode == EngineBackground::Mode::Sv) {
         _engine_background_sv_optim_step(step, cfg);
+        return;
+    }
+    if (bg.mode == EngineBackground::Mode::Cube) {
+        _engine_background_cube_optim_step(step, cfg);
         return;
     }
     if (bg.mode != EngineBackground::Mode::Sh) return;
@@ -562,4 +651,12 @@ bool engine_has_background_sv(int* out_cells, int* out_version) {
         return true;
     }
     return false;
+}
+
+bool engine_has_background_cube(int* out_size, int* out_base_size) {
+    const auto& bg = engine().background;
+    if (!bg.enabled || bg.mode != EngineBackground::Mode::Cube) return false;
+    if (out_size) *out_size = bg.cube_size;
+    if (out_base_size) *out_base_size = bg.cube_base_size;
+    return true;
 }

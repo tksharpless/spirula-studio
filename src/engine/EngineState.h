@@ -458,11 +458,11 @@ struct BilagridNormal {
 };
 
 // Background blending. Applied BEFORE bilagrid/PPISP. Noise and Pseudorandom
-// are the same stateless blend over a different draw; Sh and Sv are trained
-// skyboxes of the world ray direction, and carry the only persistent state here.
+// are the same stateless blend over a different draw; Sh, Sv and Cube are
+// trained skyboxes of the world ray direction, and carry the only persistent state here.
 struct EngineBackground {
     // The base fill; `suppress` draws over it outside a bound mask's segments.
-    enum class Mode { None = 0, Color = 1, Sh = 2, Sv = 3, Image = 4 };
+    enum class Mode { None = 0, Color = 1, Sh = 2, Sv = 3, Image = 4, Cube = 5 };
     Mode mode    = Mode::None;
     BackgroundSuppression suppress = BackgroundSuppression::None;
     bool enabled = false;               // mode != None || suppress != None
@@ -507,6 +507,16 @@ struct EngineBackground {
     int sv_version = 0;  // 0 `sv`, 1 `sv_1` (core/SphericalVoronoi.h)
     DeviceVector<float> sv_params, sv_g1, sv_g2;
     bool sv_optim_initialized = false;
+
+    // Cube: a trained delta [6, cube_size, cube_size, 3] over a fixed base
+    // (core/Cubemap.h), both before the +0.5; cube_base_size 0 is no base.
+    int cube_size = 0;
+    int cube_base_size = 0;
+    DeviceVector<float> cube_delta, cube_base, cube_g1, cube_g2;
+    // [6, size, size, 2]: per texel, the training pixels that looked at it and
+    // their transmittance, summed over steps (bilinear weights).
+    DeviceVector<float> cube_vis;
+    bool cube_optim_initialized = false;
 
     // Per forward: the per-stage backward's input and the skybox image (dead
     // at the loss). The backward's render of it and SV's log-sum-exp are

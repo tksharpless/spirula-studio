@@ -4,6 +4,7 @@
 #include "core/ColorSpace.h"
 #include "core/HardwareThreads.h"
 #include "core/SphericalVoronoi.h"
+#include "core/Cubemap.h"
 #include "core/WebpReader.h"
 #include "core/WebpWriter.h"
 #include "checkpoint/Resume.h"
@@ -182,13 +183,19 @@ bool render_background_sh_equirectangular(const float3* coeffs, int degree,
 }
 
 static bool skybox_valid(const Skybox& sky) {
-    size_t want = 0;
+    size_t want = 0, want_base = 0;
     if (sky.format == Skybox::Format::Sh && sky.size >= 0 && sky.size <= 4)
         want = 3 * (size_t)(sky.size + 1) * (sky.size + 1);
     else if (sky.format == Skybox::Format::Sv && sky.size >= 1 && sky.size <= kSvMaxCells &&
              (sky.sv_version == 0 || sky.sv_version == 1))
         want = (size_t)kSvFloatsPerCell * sky.size;
-    if (!want || sky.data.size() != want) return false;
+    else if (sky.format == Skybox::Format::Cube && sky.size >= 1 && sky.size <= kCubeMaxSize &&
+             sky.base_size >= 0 && sky.base_size <= kCubeMaxSize) {
+        want = 18 * (size_t)sky.size * sky.size;
+        want_base = 18 * (size_t)sky.base_size * sky.base_size;
+    }
+    if (!want || sky.data.size() != want || sky.base.size() != want_base) return false;
+    for (float v : sky.base) if (!std::isfinite(v)) return false;
     for (float v : sky.data) if (!std::isfinite(v)) return false;
     return true;
 }
@@ -201,6 +208,15 @@ bool render_skybox_equirectangular(const Skybox& sky, int width, int height,
         return render_background_sh_equirectangular(
             reinterpret_cast<const float3*>(sky.data.data()), sky.size, width, height,
             out_rgb8, transfer, is_linear, color_matrix, y_up);
+    if (sky.format == Skybox::Format::Cube)
+        return render_equirectangular(
+            width, height, out_rgb8, transfer, is_linear, color_matrix, y_up,
+            [&](int, int, const float* d, float* rgb) {
+                rgb[0] = rgb[1] = rgb[2] = 0.0f;
+                cube_sample_add(sky.data.data(), sky.size, d[0], d[1], d[2], rgb);
+                if (sky.base_size)
+                    cube_sample_add(sky.base.data(), sky.base_size, d[0], d[1], d[2], rgb);
+            });
     if (!equirect_size_ok(width, height)) return false;
     // Evaluated a tile at a time first, so each tile visits only nearby cells.
     constexpr int kTile = 16;
@@ -348,7 +364,27 @@ bool load_skybox(const fs::path& ckpt_dir, Skybox& out, int& out_transfer,
             return true;
         }
     }
-    return false;
+    // A cube: the delta, and the base when there is one.
+    auto face = [](size_t floats) {
+        const int n = (int)std::lround(std::sqrt(floats / 18.0));
+        return 18 * (size_t)n * n == floats ? n : -1;
+    };
+    const size_t max_bytes = 18 * sizeof(float) * (size_t)kCubeMaxSize * kCubeMaxSize;
+    bool have_delta = false;
+    out.base.clear();
+    out.base_size = 0;
+    for (const auto& m : members) {
+        if (m.name == "eng.bg_sky.cube_delta.npy") {
+            if (!read_f32_member(in, m, 18 * sizeof(float), max_bytes, out.data)) return false;
+            out.size = face(out.data.size());
+            have_delta = true;
+        } else if (m.name == "eng.bg_sky.cube_base.npy") {
+            if (!read_f32_member(in, m, 18 * sizeof(float), max_bytes, out.base)) return false;
+            out.base_size = face(out.base.size());
+        }
+    }
+    out.format = Skybox::Format::Cube;
+    return have_delta && out.size > 0 && out.base_size >= 0;
 } catch (const std::exception&) {
     return false;
 }

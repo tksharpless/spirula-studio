@@ -4,6 +4,7 @@
 #include "engine/Engine.h"
 #include "backend/api/BackendRuntime.h"
 #include "core/SphericalVoronoi.h"
+#include "core/Cubemap.h"
 #include "core/ColorSpace.h"
 #include "engine/EngineCommon.h"
 #include "engine/EngineInternal.h"
@@ -43,6 +44,9 @@ struct Scene {
     int bg_sv_cells = 0;  // a spherical Voronoi skybox instead, when nonzero
     int bg_sv_version = 0;
     DeviceVector<float> bg_sv_params;
+    int bg_cube_size = 0;  // a cube skybox instead, when nonzero
+    int bg_cube_base_size = 0;
+    DeviceVector<float> bg_cube_delta, bg_cube_base;
     int64_t rows_missing = 0;  // engine_scene_upload_3dgs rows still owed
 };
 
@@ -271,6 +275,8 @@ void engine_scene_set_background_sh(int slot, int sh_degree,
     s.bg_sh_coeffs = upload_dv<float3>(buffer_name(slot, "bg_sh_coeffs"), coeffs);
     s.bg_sv_cells = 0;
     s.bg_sv_params = DeviceVector<float>{};
+    s.bg_cube_size = s.bg_cube_base_size = 0;
+    s.bg_cube_delta = s.bg_cube_base = DeviceVector<float>{};
 }
 
 void engine_scene_set_background_sv(int slot, int cells, int version, TorchTensorView params,
@@ -292,6 +298,36 @@ void engine_scene_set_background_sv(int slot, int cells, int version, TorchTenso
     s.bg_sv_cells = cells;
     s.bg_sv_version = version;
     s.bg_sv_params = upload_dv<float>(buffer_name(slot, "bg_sv_params"), params);
+    s.bg_cube_size = s.bg_cube_base_size = 0;
+    s.bg_cube_delta = s.bg_cube_base = DeviceVector<float>{};
+}
+
+void engine_scene_set_background_cube(int slot, int size, TorchTensorView delta, int base_size,
+                                      TorchTensorView base, int transfer, bool is_linear) {
+    Scene& s = at(slot);
+    s.bg_cube_size = s.bg_cube_base_size = 0;
+    s.bg_cube_delta = s.bg_cube_base = DeviceVector<float>{};
+    if (std::get<0>(delta) == 0) return;
+    auto floats = [](const TorchTensorView& t) {
+        int64_t n = std::get<1>(t) == sizeof(float) ? 1 : -1;
+        for (auto d : std::get<2>(t)) n *= d;
+        return n;
+    };
+    if (size < 1 || size > kCubeMaxSize || base_size < 0 || base_size > kCubeMaxSize ||
+        floats(delta) != 18LL * size * size ||
+        (base_size && floats(base) != 18LL * base_size * base_size))
+        throw std::runtime_error("engine_scene_set_background_cube: invalid cube shape");
+    s.has_bg_sh = false;
+    s.bg_sh_degree = 0;
+    s.bg_sh_coeffs = DeviceVector<float3>{};
+    s.bg_sv_cells = 0;
+    s.bg_sv_params = DeviceVector<float>{};
+    s.bg_transfer = transfer;
+    s.bg_is_linear = is_linear;
+    s.bg_cube_size = size;
+    s.bg_cube_base_size = base_size;
+    s.bg_cube_delta = upload_dv<float>(buffer_name(slot, "bg_cube_delta"), delta);
+    if (base_size) s.bg_cube_base = upload_dv<float>(buffer_name(slot, "bg_cube_base"), base);
 }
 
 namespace {
@@ -303,13 +339,14 @@ void unbind_scene_background(const Scene& s) {
         return mine.data_ptr() && b.data_ptr() == mine.data_ptr();
     };
     if (!bound(s.bg_sh_coeffs, bg.sh_coeffs) && !bound(s.bg_sv_params, bg.sv_params) &&
-        !bound(s.bg_image, bg.image))
+        !bound(s.bg_cube_delta, bg.cube_delta) && !bound(s.bg_image, bg.image))
         return;
     bg.enabled = false;
     bg.mode = EngineBackground::Mode::None;
     bg.suppress = BackgroundSuppression::None;
     bg.sh_coeffs = DeviceVector<float3>{};
     bg.sv_params = DeviceVector<float>{};
+    bg.cube_delta = bg.cube_base = DeviceVector<float>{};
     bg.image = DeviceVector<uint32_t>{};
     bg.image_lut = DeviceVector<float>{};
 }
@@ -472,6 +509,7 @@ void engine_scene_activate(int slot) {
         bg.sh_degree = s.bg_sh_degree;
         bg.sh_coeffs = s.bg_sh_coeffs;
         bg.sv_params = DeviceVector<float>{};
+        bg.cube_delta = bg.cube_base = DeviceVector<float>{};
     } else if (s.bg_sv_cells > 0 && s.bg_sv_params.size() > 0) {
         bg.mode = EngineBackground::Mode::Sv;
         bg.suppress = BackgroundSuppression::None;
@@ -482,12 +520,26 @@ void engine_scene_activate(int slot) {
         bg.sv_version = s.bg_sv_version;
         bg.sv_params = s.bg_sv_params;
         bg.sh_coeffs = DeviceVector<float3>{};
+        bg.cube_delta = bg.cube_base = DeviceVector<float>{};
+    } else if (s.bg_cube_size > 0 && s.bg_cube_delta.size() > 0) {
+        bg.mode = EngineBackground::Mode::Cube;
+        bg.suppress = BackgroundSuppression::None;
+        bg.enabled = true;
+        bg.splat_transfer = s.bg_transfer;
+        bg.splat_is_linear = s.bg_is_linear;
+        bg.cube_size = s.bg_cube_size;
+        bg.cube_base_size = s.bg_cube_base_size;
+        bg.cube_delta = s.bg_cube_delta;
+        bg.cube_base = s.bg_cube_base;
+        bg.sh_coeffs = DeviceVector<float3>{};
+        bg.sv_params = DeviceVector<float>{};
     } else {
         bg.enabled = false;
         bg.mode = EngineBackground::Mode::None;
         bg.suppress = BackgroundSuppression::None;
         bg.sh_coeffs = DeviceVector<float3>{};
         bg.sv_params = DeviceVector<float>{};
+        bg.cube_delta = bg.cube_base = DeviceVector<float>{};
     }
 }
 

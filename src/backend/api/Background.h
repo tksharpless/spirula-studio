@@ -2,7 +2,7 @@
 // Backend API module — GENERATED forwarder by
 // tools/codegen/generate_backend_api.py. DO NOT EDIT.
 //
-// Background skybox render forward/backward: spherical harmonics and spherical Voronoi; a viewer's equirectangular picture.
+// Background skybox render forward/backward: spherical harmonics, spherical Voronoi and cube map; a viewer's equirectangular picture.
 //
 // Authoritative declarations live in the per-kernel headers included below
 // (declaration sections generated from /*[AutoHeaderGeneratorExport]*/
@@ -13,3 +13,4 @@
 #include "kernels/background/BackgroundSphericalHarmonics.cuh"
 #include "kernels/background/BackgroundSphericalVoronoi.cuh"
 #include "kernels/background/BackgroundImage.cuh"
+#include "kernels/background/BackgroundCube.cuh"

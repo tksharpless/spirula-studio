@@ -1037,9 +1037,13 @@ void RenderSession::draw_effects_section(float full) {
                     !ckpt::load_skybox(fs::u8path(v.file).parent_path(), sky, transfer, linear)) {
                     _sky_all = false;
                 } else if (i == 0) {
-                    _sky_line = sky.format == ckpt::Skybox::Format::Sh
-                                    ? format(msg::background_sky_sh, {sky.size})
-                                    : format(msg::background_sky_sv, {sky.size});
+                    _sky_line =
+                        sky.format == ckpt::Skybox::Format::Sh
+                            ? format(msg::background_sky_sh, {sky.size})
+                        : sky.format == ckpt::Skybox::Format::Cube
+                            ? format(msg::background_sky_cube,
+                                     {std::max(sky.size, sky.base_size)})
+                            : format(msg::background_sky_sv, {sky.size});
                 }
             }
         }

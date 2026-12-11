@@ -161,6 +161,72 @@ void check_sv(const std::filesystem::path& root, int version) {
             "freeing scene left a dangling SV background pointer");
     engine_reset();
 }
+
+// A cube skybox, delta and base, survives save, resume (even into an engine
+// set up for SH), export and the viewer's scene slots.
+void check_cube(const std::filesystem::path& root) {
+    constexpr int kSize = 5, kBase = 12;
+    std::vector<float> delta(18 * kSize * kSize), base(18 * kBase * kBase);
+    for (size_t i = 0; i < delta.size(); ++i) delta[i] = float(i % 7) * .01f - .03f;
+    for (size_t i = 0; i < base.size(); ++i) base[i] = float(i % 11) * .02f - .1f;
+    engine_reset(); seed();
+    engine_init_background_cube(kSize, kBase, base.data(), 2, true);
+    backend::memcpy_sync(engine().background.cube_delta.data_ptr(), delta.data(),
+                         delta.size() * sizeof(float), backend::MemcpyKind::HostToDevice);
+    engine_save_checkpoint(root.string(), true, 77, {64});
+    check_dimensions(root / "background.webp", 128, 64);
+    require(ckpt::export_background_from_checkpoint(root, root / "standalone.webp", 128, 64),
+            "standalone cube export failed");
+    {
+        std::ifstream automatic(root / "background.webp", std::ios::binary);
+        std::ifstream standalone(root / "standalone.webp", std::ios::binary);
+        require(std::vector<char>(std::istreambuf_iterator<char>(automatic), {}) ==
+                std::vector<char>(std::istreambuf_iterator<char>(standalone), {}),
+                "cube checkpoint and standalone exports disagree");
+    }
+    ckpt::Skybox sky;
+    int transfer = 0;
+    bool linear = false;
+    require(ckpt::load_skybox(root, sky, transfer, linear) &&
+            sky.format == ckpt::Skybox::Format::Cube && sky.size == kSize && sky.data == delta &&
+            sky.base_size == kBase && sky.base == base && transfer == 2 && linear,
+            "cube skybox did not load back");
+
+    engine_reset(); seed();
+    engine_init_background_sh(2, 0, false);
+    require(engine_load_checkpoint(root.string()) == 77, "cube checkpoint step changed");
+    int size = 0, base_size = 0;
+    require(engine_has_background_cube(&size, &base_size) && size == kSize && base_size == kBase &&
+            !engine_has_background_sh() && !engine().background.sh_coeffs.data_ptr(),
+            "resume did not switch the skybox to the cube");
+    std::vector<float> restored(delta.size()), restored_base(base.size());
+    backend::memcpy_sync(restored.data(), engine().background.cube_delta.data_ptr(),
+                         restored.size() * sizeof(float), backend::MemcpyKind::DeviceToHost);
+    backend::memcpy_sync(restored_base.data(), engine().background.cube_base.data_ptr(),
+                         restored_base.size() * sizeof(float), backend::MemcpyKind::DeviceToHost);
+    require(restored == delta && restored_base == base, "cube parameters changed");
+    engine_save_checkpoint((root / "again").string(), true, 78, {8});
+    const auto names = members(root / "again");
+    require(has_member(names, "eng.bg_sky.cube_delta.npy") &&
+            has_member(names, "eng.bg_sky.cube_base.npy") &&
+            !has_member(names, "eng.bg_sky.sh_coeffs.npy"),
+            "a resumed cube run saved the SH skybox it replaced");
+
+    engine_reset(); seed(0); seed(1);
+    engine_scene_set_background_cube(0, kSize, view(delta, {(int64_t)delta.size()}), kBase,
+                                     view(base, {(int64_t)base.size()}), 2, true);
+    engine_scene_activate(0);
+    require(engine_has_background_cube() && engine().background.splat_transfer == 2,
+            "cube scene background not activated");
+    engine_scene_activate(1);
+    require(!engine_has_background_cube() && !engine().background.cube_delta.data_ptr(),
+            "scene without background retained the cube background");
+    engine_scene_activate(0);
+    engine_scene_free(0);
+    require(!engine_has_background_cube() && !engine().background.cube_delta.data_ptr(),
+            "freeing scene left a dangling cube background pointer");
+    engine_reset();
+}
 }
 
 int main() {
@@ -220,6 +286,7 @@ int main() {
         engine_reset();
         check_sv(root / "sv", 0);
         check_sv(root / "sv_1", 1);
+        check_cube(root / "cube");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
         fs::remove_all(root);

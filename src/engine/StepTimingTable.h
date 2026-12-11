@@ -9,6 +9,9 @@
 #define SS_KERNEL_TIMING_TABLE(X) \
   X("appearance_chain.appearance_bwd",               Appearance,  Pixels) \
   X("appearance_chain.appearance_fwd",               Appearance,  Pixels) \
+  X("background_cube.background_cube_bwd",           Background,  Pixels) \
+  X("background_cube.background_cube_fwd",           Background,  Pixels) \
+  X("background_cube.background_cube_smooth",        Background,  Fixed) \
   X("background_image.background_image_fwd",         Background,  Pixels) \
   X("background_sh.background_sh_bwd",               Background,  Pixels) \
   X("background_sh.background_sh_bwd_reduce",        Background,  Pixels) \

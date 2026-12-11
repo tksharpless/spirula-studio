@@ -336,6 +336,12 @@ bool engine_has_background_sh(int* out_degree = nullptr);
 void engine_init_background_sv(int cells, int version, int splat_transfer,
                                bool splat_is_linear);
 bool engine_has_background_sv(int* out_cells = nullptr, int* out_version = nullptr);
+// Skybox = a trained delta cube of `size` over a fixed base cube (core/Cubemap.h),
+// both before the +0.5. `base` is 18 * base_size^2 host floats, or null for zeros;
+// base_size 0 is no base.
+void engine_init_background_cube(int size, int base_size, const float* base,
+                                 int splat_transfer, bool splat_is_linear);
+bool engine_has_background_cube(int* out_size = nullptr, int* out_base_size = nullptr);
 
 // Per-iter values for the next forward_3dgs blend. The loss scale pair is the
 // LossConfig's, because the randomized backgrounds size their cells over the
@@ -788,6 +794,11 @@ void engine_scene_set_background_sh(int slot, int sh_degree,
 // `params` is [7 * cells] floats (core/SphericalVoronoi.h); null clears it.
 void engine_scene_set_background_sv(int slot, int cells, int version, TorchTensorView params,
                                    int transfer = 0, bool is_linear = false);
+// `delta` is 18 * size^2 floats and `base` 18 * base_size^2 (core/Cubemap.h);
+// a null delta clears it.
+void engine_scene_set_background_cube(int slot, int size, TorchTensorView delta, int base_size,
+                                      TorchTensorView base, int transfer = 0,
+                                      bool is_linear = false);
 // An equirectangular picture a viewer can show in the slot's sky
 // (engine_scene_bind_fill): RGBA8 display sRGB, row 0 the zenith, named by a
 // non-zero `key`. Null frees it.

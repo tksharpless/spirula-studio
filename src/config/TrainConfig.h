@@ -201,8 +201,9 @@ inline bool train_choice_valid(const std::string& value, const char* choices) {
     X(TrainVec3f, background_color, train_v3f(0.0f, 0.0f, 0.0f), "splats", "basic", "") \
     X(std::string, background_transparency_suppression, "none", "splats", "basic", "none|noise|pseudorandom|random") \
     X(int, background_sh_degree, 4, "splats", "advanced", "")                \
-    X(std::string, background_skybox_format, "sv_1", "splats", "advanced", "sh|sv|sv_1") \
+    X(std::string, background_skybox_format, "sv_1", "splats", "advanced", "sh|sv|sv_1|cube") \
     X(int, background_sv_cells, 256, "splats", "advanced", "")               \
+    X(int, background_cube_size, 32, "splats", "advanced", "")               \
     X(int, background_export_height, 512, "splats", "basic", "")          \
     X(bool, background_export_y_up, true, "splats", "basic", "")          \
     X(int, background_noise_warmup, 2000, "splats", "expert", "")            \
@@ -428,6 +429,8 @@ inline bool train_choice_valid(const std::string& value, const char* choices) {
     X(float, background_sv_color_lr, 0.001f, "rates", "expert", "")          \
     X(float, background_sv_site_lr, 0.002f, "rates", "expert", "")           \
     X(float, background_sv_sharpness_lr, 0.006f, "rates", "expert", "")      \
+    X(float, background_cube_lr, 0.002f, "rates", "advanced", "")            \
+    X(float, background_cube_smooth, 0.01f, "rates", "advanced", "")         \
     X(std::optional<int>, max_steps, std::nullopt, "rates", "advanced", "")  \
     X(bool, use_scale_agnostic_mean, true, "rates", "expert", "")            \
     X(bool, use_per_splat_bias_correction, true, "rates", "expert", "")      \

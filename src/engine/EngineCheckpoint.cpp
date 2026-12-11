@@ -93,9 +93,12 @@ static std::string _build_state_json(EngineState& s, int step, bool full) {
     j << "  \"background\": {\"mode\": \""
       << (bg_mode == EngineBackground::Mode::Sh   ? "sh"
           : bg_mode == EngineBackground::Mode::Sv ? sv_format_name(s.background.sv_version)
+          : bg_mode == EngineBackground::Mode::Cube ? "cube"
                                                   : "other")
       << "\", \"sh_degree\": " << s.background.sh_degree
       << ", \"sv_cells\": " << s.background.sv_cells
+      << ", \"cube_size\": " << s.background.cube_size
+      << ", \"cube_base_size\": " << s.background.cube_base_size
       << ", \"splat_transfer\": " << s.background.splat_transfer
       << ", \"splat_is_linear\": " << b(s.background.splat_is_linear)
       << "},\n";
@@ -159,13 +162,14 @@ struct CheckpointData {
     ColorBasis basis{};
     int sh_bits = 32;
     bool quant = false, fpbo = false;
-    // SH: bg_size is the degree and bg holds float3 rows; SV: cells, floats.
-    bool bg_sv = false;
-    int bg_size = 0, bg_sv_version = 0, bg_transfer = 0;
+    // SH: bg_size is the degree and bg holds float3 rows; SV: cells, floats;
+    // cube: the face size, bg the delta's floats and bg_base the base's.
+    bool bg_sv = false, bg_cube = false;
+    int bg_size = 0, bg_sv_version = 0, bg_base_size = 0, bg_transfer = 0;
     bool bg_linear = false;
     size_t means = kNoRange, quats = kNoRange, scales = kNoRange, opacity = kNoRange, dc = kNoRange;
     size_t sh = kNoRange, values = kNoRange, bounds = kNoRange;
-    size_t bg = kNoRange, matrix = kNoRange, bg_count = 0;
+    size_t bg = kNoRange, bg_base = kNoRange, matrix = kNoRange, bg_count = 0;
 
     int64_t chunk_rows() const {
         // Both quantization layouts restart on a 256-splat boundary.
@@ -280,13 +284,21 @@ static Capture describe_checkpoint(bool full) {
     const auto& bg = s.background;
     const bool sh = bg.mode == EngineBackground::Mode::Sh && bg.sh_coeffs.size() > 0;
     const bool sv = bg.mode == EngineBackground::Mode::Sv && bg.sv_params.size() > 0;
-    if (sh || sv) {
+    const bool cube = bg.mode == EngineBackground::Mode::Cube && bg.cube_delta.size() > 0;
+    if (sh || sv || cube) {
         d.bg_sv = sv;
-        d.bg_count = size_t(sv ? bg.sv_params.size() : bg.sh_coeffs.size());
+        d.bg_cube = cube;
+        d.bg_count = size_t(sv ? bg.sv_params.size()
+                            : cube ? bg.cube_delta.size() : bg.sh_coeffs.size());
         d.bg = sv ? capture.view(bg.sv_params.data_ptr(), d.bg_count)
-                  : capture.view(bg.sh_coeffs.data_ptr(), d.bg_count);
-        d.bg_size = sv ? bg.sv_cells : bg.sh_degree;
+             : cube ? capture.view(bg.cube_delta.data_ptr(), d.bg_count)
+                    : capture.view(bg.sh_coeffs.data_ptr(), d.bg_count);
+        d.bg_size = sv ? bg.sv_cells : cube ? bg.cube_size : bg.sh_degree;
         d.bg_sv_version = bg.sv_version;
+        if (cube && bg.cube_base_size > 0) {
+            d.bg_base_size = bg.cube_base_size;
+            d.bg_base = capture.view(bg.cube_base.data_ptr(), (size_t)bg.cube_base.size());
+        }
         d.bg_transfer = s.background.splat_transfer;
         d.bg_linear = s.background.splat_is_linear;
         if (s.color_space.splat_enabled)
@@ -446,13 +458,20 @@ static void write_checkpoint(const CheckpointData& d, const std::vector<const vo
     if (d.bg != kNoRange) {
         staged.write(root / "background.webp", [&](std::ostream& webp) {
             ckpt::Skybox sky;
-            sky.format = d.bg_sv ? ckpt::Skybox::Format::Sv : ckpt::Skybox::Format::Sh;
+            sky.format = d.bg_sv ? ckpt::Skybox::Format::Sv
+                       : d.bg_cube ? ckpt::Skybox::Format::Cube : ckpt::Skybox::Format::Sh;
             sky.size = d.bg_size;
             sky.sv_version = d.bg_sv_version;
-            const size_t floats = d.bg_sv ? d.bg_count : 3 * d.bg_count;
+            const size_t floats = d.bg_sv || d.bg_cube ? d.bg_count : 3 * d.bg_count;
             std::vector<float> scratch, matrix;
             const float* data = checkpoint_view(d, device, scratch, d.bg, 0, floats);
             sky.data.assign(data, data + floats);
+            if (d.bg_base != kNoRange) {
+                sky.base_size = d.bg_base_size;
+                const size_t n = 18 * (size_t)d.bg_base_size * d.bg_base_size;
+                data = checkpoint_view(d, device, scratch, d.bg_base, 0, n);
+                sky.base.assign(data, data + n);
+            }
             const auto* transform = d.matrix == kNoRange ? nullptr :
                 checkpoint_view(d, device, matrix, d.matrix, 0, 9);
             if (!ckpt::export_skybox_webp(webp, sky, 2 * height, height, d.bg_transfer,
@@ -611,7 +630,9 @@ int engine_load_checkpoint(std::string input_dir, bool restore_projective_depth)
     _ensure_ppisp_optim_state();
 
     for (const auto& m : members) {
-        if (m.name != "eng.bg_sky.sh_coeffs.npy" && m.name != "eng.bg_sky.sv_params.npy") continue;
+        if (m.name != "eng.bg_sky.sh_coeffs.npy" && m.name != "eng.bg_sky.sv_params.npy" &&
+            m.name != "eng.bg_sky.cube_delta.npy")
+            continue;
         int bg_transfer = s.background.splat_transfer;
         bool bg_is_linear = s.background.splat_is_linear;
         ckpt::Skybox sky;
@@ -619,6 +640,9 @@ int engine_load_checkpoint(std::string input_dir, bool restore_projective_depth)
             throw std::runtime_error("engine_load_checkpoint: invalid skybox background");
         if (sky.format == ckpt::Skybox::Format::Sv)
             engine_init_background_sv(sky.size, sky.sv_version, bg_transfer, bg_is_linear);
+        else if (sky.format == ckpt::Skybox::Format::Cube)
+            engine_init_background_cube(sky.size, sky.base_size, sky.base.data(), bg_transfer,
+                                        bg_is_linear);
         else
             engine_init_background_sh(sky.size, bg_transfer, bg_is_linear);
         break;

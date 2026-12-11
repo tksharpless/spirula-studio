@@ -62,9 +62,10 @@ MODULES = {
     "Background.h": (
         ["kernels/background/BackgroundSphericalHarmonics.cuh",
          "kernels/background/BackgroundSphericalVoronoi.cuh",
-         "kernels/background/BackgroundImage.cuh"],
-        "Background skybox render forward/backward: spherical harmonics and"
-        " spherical Voronoi; a viewer's equirectangular picture.",
+         "kernels/background/BackgroundImage.cuh",
+         "kernels/background/BackgroundCube.cuh"],
+        "Background skybox render forward/backward: spherical harmonics,"
+        " spherical Voronoi and cube map; a viewer's equirectangular picture.",
     ),
     "Bilagrid.h": (
         ["kernels/bilagrid/BilagridUtils.cuh", "kernels/bilagrid/BilagridBindings.h"],

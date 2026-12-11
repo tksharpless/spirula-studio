@@ -1,0 +1,88 @@
+# Cube skybox
+
+`background_mode skybox` with `background_skybox_format cube` learns the sky
+as a cube map of the world ray direction, beside the `sh` and spherical
+Voronoi (`sv`, `sv_1`) formats. It is a research format, Vulkan only: the
+CUDA launchers throw.
+
+## The function
+
+    rgb(d) = max(base(d) + delta(d) + 0.5, 0)
+
+`base` and `delta` are cubes of RGB texels sampled bilinearly
+(`core/Cubemap.h`). Both are stored before the +0.5, as the SH skybox is, so
+zeros are mid-grey.
+
+- `base` is fixed, and optional: `engine_init_background_cube` takes one,
+  and a checkpoint keeps it. Training starts without one.
+- `delta` is what trains: Adam at `background_cube_lr` (2e-3, constant) over
+  a cube of `background_cube_size` (32) texels a face edge, 2.8 degrees a
+  texel at 32.
+
+So a base keeps its detail and training adds a smooth correction. Two
+things keep it smooth:
+
+1. Its resolution. A bilinear 32-cube cannot hold anything finer than a few
+   degrees, and a pixel's gradient spreads over its four texels.
+2. A Laplacian term. Before Adam, each texel's gradient gets
+   `background_cube_smooth * sum over its 4 neighbours (delta - neighbour)`,
+   the gradient of `smooth / 2 * sum over neighbour pairs (difference)^2`
+   (each pair counted from both ends). Texels no camera sees get only this
+   term, so Adam moves them towards their neighbours at about the learning
+   rate: changes diffuse out from what is seen.
+
+The photometric gradient of a texel is a sum over the pixels it covers, of
+the loss's per-pixel gradient, about 1e-3 per unit of colour error at 32 for
+a megapixel image. The default smoothing weight, 0.01, makes a 0.1 step
+between neighbours cost about as much.
+
+## Layout
+
+Faces are +X -X +Y -Y +Z -Z with OpenGL's face axes, flat
+`[face][row][col][3]`. A bilinear tap past a face's edge takes the texel its
+direction lands in on the next face, so lookups have no seams; the smoothing
+term finds neighbours the same way. `core/Cubemap.h` holds this for the host
+and the test; `backend/vulkan/shaders/background_cube.slang` repeats it.
+
+## Kernels
+
+`background_cube.slang` has three entries, workgroups of 128 threads:
+
+- `background_cube_fwd`, a thread per pixel, rows of 128.
+- `background_cube_bwd`, the same layout. The image gradient is rebuilt as
+  for every skybox (`kernels/background/SkyboxImageGrad.h`) and zeroed where
+  the clamp cut in. Lanes of a subgroup that hit the same texel sum their
+  share and one adds it: a pass per distinct texel, a handful at 32 a face,
+  rather than 12 contended atomics a pixel.
+- `background_cube_smooth`, a thread per delta texel, adding into the
+  gradient before the optimizer step.
+
+The backward also sums, per delta texel, the bilinear weight of every pixel
+that looks at it (coverage) and that weight times the pixel's transmittance,
+over the whole run, into `eng.bg_sky.cube_vis` (`[6][n][n][2]`, saved with
+the checkpoint). Their ratio is how much of the background the splats leave
+visible in that direction: where it is near zero the delta gets no gradient
+however it is tuned. Pixels the random draw covers count for neither.
+
+The image lives in the alias arena as before
+([vram-high-res.md](vram-high-res.md#the-skybox-lives-in-the-arena)): the
+forward renders into the tile-intersect phase, the backward renders again into
+the image-backward phase.
+
+## Checkpoints and the viewer
+
+The delta is `eng.bg_sky.cube_delta`, its Adam moments `cube_g1`/`cube_g2`,
+and the base `eng.bg_sky.cube_base`, so a resume or an export needs no image.
+A resume takes the format and sizes from the checkpoint. `background.webp`
+renders base plus delta. state.json's background mode is `cube`, with
+`cube_size` and `cube_base_size`.
+
+A checkpoint holds one skybox format; a resume takes whichever it holds.
+
+## Checking it
+
+`background_cube_parity check` compares the kernels with a CPU reference on
+`core/Cubemap.h` over pinhole and fisheye rays, with and without a base and
+a draw mask, plus the smoothing term and the seam neighbours; `bench` times
+forward and backward. `engine/background_checkpoint` covers save, resume,
+export and scene slots.

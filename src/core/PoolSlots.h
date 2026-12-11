@@ -292,6 +292,13 @@ enum class SaveClass : uint8_t {
   X(EngBgSkySvG2                   , "eng.bg_sky.sv_g2",                  Appearance, Resume) \
   X(EngBgSkySvLse                  , "eng.bg_sky.sv_lse",                 Pixel    , Never) \
   X(EngBgSkyVSv                    , "eng.bg_sky.v_sv",                   Appearance, Never) \
+  /* ---- background cube ---- */ \
+  X(EngBgSkyCubeDelta              , "eng.bg_sky.cube_delta",             Appearance, Always) \
+  X(EngBgSkyCubeBase               , "eng.bg_sky.cube_base",              Appearance, Always) \
+  X(EngBgSkyCubeG1                 , "eng.bg_sky.cube_g1",                Appearance, Resume) \
+  X(EngBgSkyCubeG2                 , "eng.bg_sky.cube_g2",                Appearance, Resume) \
+  X(EngBgSkyCubeVis                , "eng.bg_sky.cube_vis",               Appearance, Always) \
+  X(EngBgSkyVCube                  , "eng.bg_sky.v_cube",                 Appearance, Never) \
   /* ---- PPISP ---- */ \
   X(EngPpispParams                 , "eng.ppisp.params",                  Appearance, Always) \
   X(EngPpispGrads                  , "eng.ppisp.grads",                   Appearance, Never) \

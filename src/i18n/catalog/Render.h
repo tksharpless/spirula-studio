@@ -2498,6 +2498,21 @@ SS_MSG(background_sky_sv,
     RU("Небо из чекпоинта, Voronoi {0} ячеек"),
     TR("Kontrol noktasından gökyüzü, Voronoi {0} hücre"));
 
+SS_MSG(background_sky_cube,
+    EN("Sky from the checkpoint, cube {0} px"),
+    JA("チェックポイントの空、キューブ {0} px"),
+    ZH_HANS("天空来自 checkpoint，立方体 {0} px"),
+    ZH_HANT("天空來自 checkpoint，立方體 {0} px"),
+    KO("체크포인트의 하늘, 큐브 {0} px"),
+    DE("Himmel aus dem Checkpoint, Würfel {0} px"),
+    FR("Ciel du checkpoint, cube {0} px"),
+    ES("Cielo del checkpoint, cubo {0} px"),
+    PT("Céu do checkpoint, cubo {0} px"),
+    IT("Cielo dal checkpoint, cubo {0} px"),
+    NL("Hemel uit het checkpoint, kubus {0} px"),
+    RU("Небо из чекпоинта, куб {0} px"),
+    TR("Kontrol noktasından gökyüzü, küp {0} px"));
+
 SS_MSG(background_sky_missing,
     EN("This model has no sky; the colour above is used"),
     JA("このモデルに空はありません。上の色を使います"),
