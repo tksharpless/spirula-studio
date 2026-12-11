@@ -54,6 +54,7 @@ struct AppParams {
     float* v_ppisp_params;   // [N_cam, P], bwd adds
     float4* intrins;         // [B,4]
     uint* bg_mask;           // kBgMask: [B,mask_h,mask_w] u8 class flags
+    uint* clear_gt;          // bwd: the photo, read as clear_fmt
     float bg_r, bg_g, bg_b;  // kBgColor, working space
     float randomize_weight;
     uint seed, blocky, block_px;
@@ -65,7 +66,9 @@ struct AppParams {
     uint rgb_fmt, out_fmt;   // core/PixelFormat.h
     uint raw16_on;
     int mask_h, mask_w;
-    uint _pad0;
+    float clear_scale;       // bwd: weight / N, 0 = off
+    float clear_tol;
+    uint clear_fmt;
 };
 
 [ForceInline]
@@ -125,10 +128,9 @@ void _app_load_params(AppParams p, uint bid, out int slot,
         pbuf[i] = i < np ? p.ppisp_params[slot * np + i] : 0.0f;
 }
 
+// PPISP and the encode, the stages after the blend.
 [ForceInline]
-float3 _app_forward(AppParams p, float3 c, uint pix, uint bid, uint gid) {
-    if (_app_has_bg())
-        c = blend_background(c, p.transmittance[pix], _app_background(p, bid, gid, pix));
+float3 _app_stages(AppParams p, float3 c, uint bid, uint gid) {
     if (kPpisp != 0) {
         int slot;
         float pbuf[kMaxParams];
@@ -147,6 +149,23 @@ float3 _app_forward(AppParams p, float3 c, uint pix, uint bid, uint gid) {
         c = _app_encode(p, c);
     }
     return c;
+}
+
+[ForceInline]
+float3 _app_forward(AppParams p, float3 c, uint pix, uint bid, uint gid) {
+    if (_app_has_bg())
+        c = blend_background(c, p.transmittance[pix], _app_background(p, bid, gid, pix));
+    return _app_stages(p, c, bid, gid);
+}
+
+// d/dT of weight * mean(m * (1 - T)): m near 1 where the background alone
+// would show the photo, so the splats there are pushed out of the way.
+[ForceInline]
+float _app_clear_grad(AppParams p, float3 bg, uint pix, uint bid, uint gid) {
+    if (p.clear_scale == 0.0f || kBg == 0 || kBgDraw != 0) return 0.0f;
+    float3 d = abs(_app_stages(p, bg, bid, gid) - rgb_load3(p.clear_gt, pix, p.clear_fmt));
+    float e = max(d.x, max(d.y, d.z)) / p.clear_tol;
+    return -p.clear_scale * exp(-e * e);
 }
 
 [shader("compute")]
@@ -242,7 +261,8 @@ void appearance_bwd(uint3 wg: SV_GroupID, uint tid: SV_GroupThreadID,
             float v_T;
             blend_background_bwd(raw, T, bg, v, p.oe_scale, v_raw, v_T, v_bg);
             v = v_raw;
-            p.v_transmittance[pix] = p.v_transmittance[pix] + v_T;
+            p.v_transmittance[pix] =
+                p.v_transmittance[pix] + v_T + _app_clear_grad(p, bg, pix, bid, gid);
         } else if (p.oe_scale != 0.0f) {
             v += overexposure_grad(raw, p.oe_scale);
         }

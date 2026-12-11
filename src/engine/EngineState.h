@@ -518,6 +518,10 @@ struct EngineBackground {
     DeviceVector<float> cube_vis;
     bool cube_optim_initialized = false;
 
+    // AppearanceChainParams::clear_*, armed per step by the loss.
+    float clear_weight = 0.0f;
+    float clear_tolerance = 0.05f;
+
     // Per forward: the per-stage backward's input and the skybox image (dead
     // at the loss). The backward's render of it and SV's log-sum-exp are
     // valid in pool phase instance bwd_epoch.

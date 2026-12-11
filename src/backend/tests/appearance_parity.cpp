@@ -11,6 +11,7 @@
 // in a different order by the two paths, so it is compared loosely.
 
 #include <kernels/pixelwise/PixelWise.cuh>
+#include <core/PixelFormat.h>
 #include <engine/EngineInternal.h>
 #include <core/Tensor.h>
 
@@ -339,6 +340,66 @@ std::vector<Case> cases() {
     return cs;
 }
 
+#ifdef SS_BACKEND_VULKAN
+// The clear term against the forward: its v_T share is -weight/N * m, with m
+// from how far the photo is off the chain's background-only output.
+int check_clear(const Inputs& in, double& worst) {
+    const float weight = 2.0f, tol = 0.05f;
+    const float offs[4] = {0.0f, 0.02f, 0.05f, 0.3f};
+    int fails = 0;
+    for (const Case& c : cases()) {
+        if (c.noise || c.bg == AppearanceBg::None || c.overexposure != 0.0f) continue;
+        AppearanceChainParams p = params_for(c, in);
+        float* zero = zeros(PIX * 3);
+        float* one = upload(std::vector<float>(PIX, 1.0f));
+        float* bg_only = zeros(PIX * 3);
+        appearance_chain_forward(p, ttv(zero, {B, H, W, 3}), t1(one),
+                                 ttv(bg_only, {B, H, W, 3}), ttv_null());
+        std::vector<float> gt = read(bg_only, PIX * 3), expect(PIX);
+        for (int64_t i = 0; i < PIX; i++) {
+            const float d = offs[i % 4];
+            gt[3 * i + i % 3] += (i & 4) ? -d : d;
+            const float e = d / tol;
+            expect[i] = -weight / (float)PIX * std::exp(-e * e);
+        }
+        float* d_gt = upload(gt);
+        const int np = c.ppisp != AppearancePpisp::Off
+            ? in.n_params[type_index(c.ppisp_type)] : 0;
+        float* v_params = zeros(std::max<int64_t>(N_CAM * np, 1));
+        p.v_ppisp_params = v_params;
+        std::vector<float> v_T[2];
+        for (int on = 0; on < 2; on++) {
+            p.clear_gt = on ? d_gt : nullptr;
+            p.clear_gt_fmt = (int)PixelFormat::F32;
+            p.clear_weight = on ? weight : 0.0f;
+            p.clear_tolerance = tol;
+            // No incoming gradient, so v_T holds the clear term alone.
+            float* v = zeros(PIX * 3);
+            float* vt = zeros(PIX);
+            appearance_chain_backward(p, ttv(in.raw, {B, H, W, 3}), t1(in.T), t3(v), t1(vt));
+            backend::device_synchronize();
+            v_T[on] = read(vt, PIX);
+            backend::device_free(v);
+            backend::device_free(vt);
+        }
+        double m = 0.0;
+        for (int64_t i = 0; i < PIX; i++) {
+            const double got = (double)v_T[1][i] - v_T[0][i];
+            m = std::max(m, std::fabs(got - expect[i]) / (1e-3 * weight / PIX));
+        }
+        worst = std::max(worst, m);
+        if (m > 1.0) {
+            fails++;
+            std::fprintf(stderr,
+                         "FAIL clear: bg=%d ppisp=%d (%s) xf=%d lin=%d -- %.3g of tolerance\n",
+                         (int)c.bg, (int)c.ppisp, c.ppisp_type, c.cs_transfer, c.cs_linear, m);
+        }
+        for (float* d : {zero, one, bg_only, d_gt, v_params}) backend::device_free(d);
+    }
+    return fails;
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -420,6 +481,9 @@ int main(int argc, char** argv) {
                 loose.insert(loose.end(), f.v_params.begin(), f.v_params.end());
             }
         }
+#ifdef SS_BACKEND_VULKAN
+        if (check) fails += check_clear(in, worst);
+#endif
     }
 
     if (check) {

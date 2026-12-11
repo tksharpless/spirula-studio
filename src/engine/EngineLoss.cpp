@@ -5,6 +5,8 @@
 #include "engine/EngineInternal.h"
 #include "engine/EngineState.h"
 
+#include "core/PixelFormat.h"
+
 #include "kernels/bilagrid/BilagridBindings.h"
 #include "kernels/projection/ProjectionBwd.cuh"
 #include "kernels/projection/ProjectionBwdQuantGrad.cuh"
@@ -751,6 +753,19 @@ static std::map<std::string, float> _engine_loss(
         return {};
     }
 
+    // Before the calibration warp puts the unwarped photo back.
+    {
+        const auto& bg = engine().background;
+        auto& a = engine().appearance;
+        const TorchTensorView gt = engine().gt.rgb;
+        if (a.fused && bg.clear_weight > 0.0f && _tv_valid(gt) &&
+            std::get<2>(gt)[0] == C && std::get<2>(gt)[1] == H && std::get<2>(gt)[2] == W) {
+            a.params.clear_gt = (const void*)std::get<0>(gt);
+            a.params.clear_gt_fmt = (int)pixel_format(gt);
+            a.params.clear_weight = bg.clear_weight;
+            a.params.clear_tolerance = bg.clear_tolerance;
+        }
+    }
     _engine_calib_warp_after_loss(pixel_grads.v_render_rgb);
 
     // --- Color-shift regularizer (combined bilagrid + PPISP) ---

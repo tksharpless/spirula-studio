@@ -88,6 +88,21 @@ the SfM points put near the cameras, so distant houses keep theirs. On an
 outdoor capture it gave cleaner distant detail than the plain prior, at
 scores within run-to-run noise.
 
+## Clearing splats off the background
+
+A skybox is a light field term, not geometry: two views in one direction may
+share a texel whenever they see the same colour, even of different walls. Left
+alone, splats cover such areas first and the sky then learns only the gaps.
+`background_clear_weight` adds weight * mean(m * (1 - T)), where
+m = exp(-(e / background_clear_tolerance)^2) and e is the largest channel
+difference between the photo and the background alone pushed through PPISP and
+the display encode. Its only gradient is -weight * m / N on T, so splats thin
+where the background already shows the photo; m is held constant. It works on
+the SH or cube skybox (SH degree 0 is a learned flat colour), skips pixels
+under a draw, ignores the bilateral grid, and needs the fused appearance chain
+on Vulkan (`appearance_chain.slang`, `_app_clear_grad`).
+`appearance_parity check` compares it with the forward.
+
 ## Checkpoints and the viewer
 
 The delta is `eng.bg_sky.cube_delta`, its Adam moments `cube_g1`/`cube_g2`,

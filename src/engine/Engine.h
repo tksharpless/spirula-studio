@@ -352,6 +352,9 @@ bool engine_has_background_cube(int* out_size = nullptr, int* out_base_size = nu
 void engine_set_background_step_params(uint32_t seed, float randomize_weight,
                                        int num_loss_scales,
                                        int loss_scale_min_pixels);
+// Training pushes splat coverage out where the background alone matches the
+// photo within `tolerance`; weight 0 turns it off. Vulkan, fused chain only.
+void engine_set_background_clear(float weight, float tolerance);
 // Viewer renders between engine_background_view(true, ...) and (false, ...)
 // bind no mask and draw grey, or the base fill with `show_base`, or this
 // step's draw with `show_draw`.

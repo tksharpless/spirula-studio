@@ -1926,6 +1926,12 @@ void TrainerSession::setup_engine_steps() {
     engine_init_background_suppression(
         background_suppression_from_name(cfg.background_transparency_suppression),
         (int)color.splat_transfer, color.splat_linear);
+#ifndef SS_BACKEND_VULKAN
+    if (cfg.background_clear_weight > 0.0f)
+        throw std::runtime_error("background_clear_weight needs the Vulkan backend");
+#endif
+    engine_set_background_clear(cfg.background_clear_weight,
+                                cfg.background_clear_tolerance);
 
     // Output transfer / wide-gamut color space.
     const bool splat_cs_on = color.splat_on();

@@ -210,6 +210,8 @@ inline bool train_choice_valid(const std::string& value, const char* choices) {
     X(int, background_noise_warmup, 2000, "splats", "expert", "")            \
     X(float, background_noise_pre_warmup, 0.25f, "splats", "expert", "")     \
     X(bool, background_match_luminance, false, "splats", "advanced", "")     \
+    X(float, background_clear_weight, 0.0f, "splats", "advanced", "")        \
+    X(float, background_clear_tolerance, 0.05f, "splats", "advanced", "")    \
     X(float, viewer_kernel_fraction, 0.3f, "splats", "advanced", "")         \
     X(std::optional<float>, scale_init, 0.35f, "splats", "advanced", "") \
     X(std::optional<float>, opacity_init, std::nullopt, "splats", "advanced", "") \

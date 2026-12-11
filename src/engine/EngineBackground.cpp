@@ -370,6 +370,13 @@ void engine_set_background_step_params(uint32_t seed, float randomize_weight,
 }
 
 
+void engine_set_background_clear(float weight, float tolerance) {
+    auto& bg = engine().background;
+    bg.clear_weight = weight;
+    bg.clear_tolerance = tolerance;
+}
+
+
 // ============================================================================
 // The background's share of the appearance chain: the base, the draw, and the
 // batch's mask when a training or eval batch is bound.

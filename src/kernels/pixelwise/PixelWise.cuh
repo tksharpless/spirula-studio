@@ -193,6 +193,13 @@ struct AppearanceChainParams {
 
     const int32_t* cam_indices = nullptr;       // [B] parameter slot per image
     float overexposure_weight = 0.0f;           // backward only
+
+    // Backward only, Vulkan only: weight * mean(m * (1 - T)), m how closely the
+    // background alone, through the chain, matches the photo.
+    const void* clear_gt = nullptr;             // [B, H, W, 3] display space
+    int clear_gt_fmt = 0;                       // core/PixelFormat.h
+    float clear_weight = 0.0f;
+    float clear_tolerance = 0.05f;              // max channel difference, display units
 };
 
 __host__ __device__ inline bool appearance_has_bg(const AppearanceChainParams& p) {

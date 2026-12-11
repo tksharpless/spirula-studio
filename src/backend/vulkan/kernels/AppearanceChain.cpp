@@ -16,7 +16,7 @@ namespace {
 struct AppParams {
     uint64_t rgb, transmittance, out_rgb, fwd_out, raw16, v_transmittance,
         bg_image, exponent_by_cam, cam_indices, cs_matrix,
-        ppisp_params, v_ppisp_params, intrins, bg_mask;
+        ppisp_params, v_ppisp_params, intrins, bg_mask, clear_gt;
     float bg_r, bg_g, bg_b;
     float randomize_weight;
     uint32_t seed, blocky, block_px;
@@ -26,9 +26,10 @@ struct AppParams {
     uint32_t wgs_per_row;
     uint32_t rgb_fmt, out_fmt, raw16_on;
     int32_t mask_h, mask_w;
-    uint32_t _pad0;
+    float clear_scale, clear_tol;
+    uint32_t clear_fmt;
 };
-static_assert(sizeof(AppParams) == 14 * 8 + 19 * 4 + 4, "layout");
+static_assert(sizeof(AppParams) == 15 * 8 + 22 * 4, "layout");
 
 // In appearance_chain.slang declaration order.
 backend::vk::SpecList spec_list(const AppearanceChainParams& c) {
@@ -64,6 +65,7 @@ AppParams make_params(const AppearanceChainParams& c, const TorchTensorView& rgb
     p.v_ppisp_params = vkk::or_fallback(c.v_ppisp_params);
     p.intrins = vkk::or_fallback(c.intrins);
     p.bg_mask = vkk::or_fallback(c.bg_mask);
+    p.clear_gt = vkk::or_fallback(nullptr);
     p.mask_h = c.bg_mask_h;
     p.mask_w = c.bg_mask_w;
     p.bg_r = c.bg_color[0];
@@ -130,5 +132,12 @@ void appearance_chain_backward(const AppearanceChainParams& c,
     p.oe_scale = c.overexposure_weight == 0.0f
                      ? 0.0f
                      : (float)(2.0 * (double)c.overexposure_weight / n);
+    // The draw replaces the base, so there is nothing to match against.
+    if (c.clear_weight != 0.0f && c.clear_gt && !c.bg_noise) {
+        p.clear_gt = (uint64_t)c.clear_gt;
+        p.clear_fmt = (uint32_t)c.clear_gt_fmt;
+        p.clear_scale = (float)((double)c.clear_weight / ((double)p.B * p.H * p.W));
+        p.clear_tol = std::max(c.clear_tolerance, 1e-6f);
+    }
     dispatch_image("appearance_chain.appearance_bwd", c, p);
 }
