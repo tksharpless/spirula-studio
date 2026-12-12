@@ -325,6 +325,7 @@ public:
     // the training frame (x, y, z, radius each) for the models and viewers.
     void adopt_viewing_volume();
     std::vector<float> view_balls;
+    std::vector<float> bg_class_balls;   // the same, unless bg_sweet_* differ
     // The whole seed cloud (parsed frame) and which of it the part owns, kept
     // from before the partition cut it down: what the region masks project.
     std::vector<double> roi_cloud;

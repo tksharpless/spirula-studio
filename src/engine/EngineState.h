@@ -753,6 +753,7 @@ struct EngineState {
     // The background class's bubbles (centre, radius) filling the viewing
     // volume, and the cameras' centroid it measures blur from.
     DeviceVector<float4> bg_bubbles;
+    std::vector<float4> bg_bubbles_host;
     float bg_c0[3] = {0.0f, 0.0f, 0.0f};
     // Top-level scalars + flags shared across sections.
     std::string primitive;

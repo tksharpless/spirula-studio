@@ -589,6 +589,9 @@ void engine_copy_accum_buffer(TorchTensorView dst);
 void engine_set_view_stats(bool enabled);
 void engine_read_view_stats(std::vector<float>& cam_sum, std::vector<uint32_t>& cam_cnt);
 
+// bg_class_reg's viewing volume: x, y, z, radius per ball, training frame.
+void engine_set_bg_bubbles(const std::vector<float>& balls);
+
 int64_t engine_get_cur_num_splats();
 int64_t engine_get_max_num_splats();
 int engine_get_num_sh();   // float3 per features_sh row: SH bands, then lobes

@@ -844,8 +844,6 @@ EngineStepConfig build_step_config(const TrainConfig& c, const RunState& st, int
     cfg.optim.bg_class_footprint_deg      = c.bg_class_footprint;
     cfg.optim.bg_class_start              = c.bg_class_start;
     cfg.optim.bg_class_stop               = c.bg_class_stop;
-    cfg.optim.bg_sweet_scale              = c.bg_sweet_scale;
-    cfg.optim.bg_sweet_margin             = c.bg_sweet_margin;
     cfg.optim.max_screen_size             = c.max_screen_size;
     cfg.optim.max_screen_size_penalty     = c.max_screen_size_penalty;
     cfg.optim.use_scale_agnostic_mean     = c.use_scale_agnostic_mean;
@@ -1052,13 +1050,16 @@ void TrainerSession::adopt_viewing_volume() {
             const std::string text = dsparse::viewing_volume_ply(balls, up);
             write_file_atomic(path, text.data(), text.size());
         }
-    } else if (ds.points.num() > 0) {
-        std::vector<double> cams, points;
+    }
+    std::vector<double> cams, points;
+    if (ds.points.num() > 0) {
         for (int64_t i = 0; i < ds.num_cameras; i++)
             for (int a = 0; a < 3; a++)
                 cams.push_back(ds.c2w[(size_t)i * 12 + a * 4 + 3] + ds.center[a]);
         for (size_t i = 0; i < ds.points.xyz.size(); i += 3)
             for (int a = 0; a < 3; a++) points.push_back(ds.points.xyz[i + a] + ds.center[a]);
+    }
+    if (balls.empty() && !points.empty()) {
         balls = dsparse::build_viewing_volume(cams, points);
         if (!balls.empty()) {
             const std::string text = dsparse::viewing_volume_ply(balls, up);
@@ -1066,11 +1067,19 @@ void TrainerSession::adopt_viewing_volume() {
         }
     }
     const double s = (double)cfg.relative_scale.value_or(1.0f);
-    view_balls.clear();
-    for (const auto& b : balls) {
-        for (int a = 0; a < 3; a++) view_balls.push_back((float)(s * (b.c[a] - ds.center[a])));
-        view_balls.push_back((float)(s * b.r));
-    }
+    auto to_train = [&](const std::vector<dsparse::ViewBall>& from, std::vector<float>& to) {
+        to.clear();
+        for (const auto& b : from) {
+            for (int a = 0; a < 3; a++) to.push_back((float)(s * (b.c[a] - ds.center[a])));
+            to.push_back((float)(s * b.r));
+        }
+    };
+    to_train(balls, view_balls);
+    // bg_class_reg shares it unless its own scale or margin asks for another.
+    bg_class_balls = view_balls;
+    if ((cfg.bg_sweet_scale != 1.25f || cfg.bg_sweet_margin != 0.1f) && !points.empty())
+        to_train(dsparse::build_viewing_volume(cams, points, cfg.bg_sweet_scale,
+                                               cfg.bg_sweet_margin), bg_class_balls);
 }
 
 // Flat, one key per flag: a key that followed the field table's heading
@@ -2037,6 +2046,7 @@ void TrainerSession::setup_engine_steps() {
         post.input_intrins, post.input_dist_coeffs,
         post.redistort_models, post.redistort_params,
         ds.train_indices, ds.val_indices);
+    engine_set_bg_bubbles(bg_class_balls);
     engine_set_view_stats(dm.deficit_sampling);
     setup_val_views();
 

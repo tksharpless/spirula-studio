@@ -139,8 +139,6 @@ struct OptimConfig {
     float bg_class_footprint_deg       = 3.0f;
     int   bg_class_start               = 0;
     int   bg_class_stop                = 0;
-    float bg_sweet_scale               = 1.25f;
-    float bg_sweet_margin              = 0.1f;
 
     // Soft on-screen size limit. The penalty enters the scale gradient
     // scaled by Adam's denominator, so it reads as the share of one full
