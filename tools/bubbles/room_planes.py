@@ -22,9 +22,10 @@ room's radius or more beyond it, nothing (sky), or something well in front
 they matched well past a wall (--beyond-min) that cross it, dense rectangles
 of them (--open-cell, --open-min, --open-count); one reaching near the floor
 (--door-floor) is a door, taken down to it. Elsewhere a cell is a hole when
-its sky and beyond photos number --min-obs and outnumber the wall ones. OUT_DIR gets room.ply (tiles: wall faint in its panel's colour, open
-cyan, windows or mirrors blue, holes red), the same added to RUN_DIR's model, and the run's sky and
-scene transform, for the web viewer. Needs numpy and scipy.
+its sky and beyond photos number --min-obs and outnumber the wall ones. OUT_DIR gets room.ply (opaque tiles: wall in
+its panel's light colour, blocked grey, door cyan, window or mirror blue,
+hole red), RUN_DIR's model with the tiles faint over it (--overlay,
+--overlay-hole), and the run's sky and scene transform, for the web viewer. Needs numpy and scipy.
 """
 import argparse
 import json
@@ -93,6 +94,8 @@ def main():
     ap.add_argument("--min-obs", type=int, default=2)
     ap.add_argument("--span", type=float, default=5.0)
     ap.add_argument("--tol", type=float, default=0.05)
+    ap.add_argument("--overlay", type=float, default=0.15, help="tile opacity over the model")
+    ap.add_argument("--overlay-hole", type=float, default=0.35, help="hole tiles over the model")
     ap.add_argument("--model-alpha", type=float, default=0.3, help="splats this opaque mark depth")
     ap.add_argument("--model-grid", type=int, default=160, help="depth map cells across")
     ap.add_argument("--beyond-min", type=float, default=0.05,
@@ -390,28 +393,33 @@ def main():
         print(f"  opening on {nm}: {kind}, {w:.2f} wide, {h0:.2f} to {h1:.2f} above the floor, "
               f"{k} sightlines")
 
-    # Tiles in the run's frame.
+    # Tiles in the run's frame: one set opaque, one faint enough to overlay the model.
     Pi = {k: i for i, k in enumerate(props)}
     rng = np.random.default_rng(5)
-    rows = []
+    logit = lambda o: np.log(o / (1 - o))
+    rows, faint = [], []
     for r in recs:
-        col = rng.uniform(0.25, 1.0, 3)
-        sel = r["ok"] | r["open"] | r["hole"]
-        m = np.zeros((sel.sum(), len(props)), np.float32)
-        m[:, [Pi["x"], Pi["y"], Pi["z"]]] = s * r["P"][sel] @ Rt.T + tt
-        shade = np.where(r["open"][sel][:, None], np.array([0.2, 0.4, 1.0])[None], col[None])
-        shade = np.where(r["door"][sel][:, None], np.array([0.3, 0.95, 1.0])[None], shade)
-        shade = np.where(r["hole"][sel][:, None], np.array([1.0, 0.05, 0.05])[None], shade)
+        col = rng.uniform(0.55, 1.0, 3)
+        m = np.zeros((len(r["P"]), len(props)), np.float32)
+        m[:, [Pi["x"], Pi["y"], Pi["z"]]] = s * r["P"] @ Rt.T + tt
+        shade = np.where(r["ok"][:, None], col[None], np.array([0.6, 0.6, 0.6])[None])
+        shade = np.where(r["open"][:, None], np.array([0.2, 0.4, 1.0])[None], shade)
+        shade = np.where(r["door"][:, None], np.array([0.3, 0.95, 1.0])[None], shade)
+        shade = np.where(r["hole"][:, None], np.array([1.0, 0.05, 0.05])[None], shade)
         for j in range(3):
             m[:, Pi[f"f_dc_{j}"]] = (shade[:, j] - 0.5) / 0.28209
-        m[:, Pi["opacity"]] = np.where(r["ok"][sel], 1.0, 3.0)
         m[:, Pi["scale_0"]] = m[:, Pi["scale_1"]] = np.log(0.5 * cs * s)
         m[:, Pi["scale_2"]] = np.log(0.02 * cs * s)
         q = rot_to_quat(Rt @ np.stack([r["u"], np.cross(r["n"], r["u"]), r["n"]], 1))
         for j in range(4):
             m[:, Pi[f"rot_{j}"]] = q[j]
+        m[:, Pi["opacity"]] = logit(0.95)
         rows.append(m)
-    marks = np.vstack(rows)
+        f = m.copy()
+        f[:, Pi["opacity"]] = logit(np.where(r["hole"], a.overlay_hole,
+                                             np.where(r["open"], 0.35, a.overlay)))
+        faint.append(f)
+    marks, faint = np.vstack(rows), np.vstack(faint)
 
     def write(path, body):
         lines = [f"element vertex {len(body)}\n" if l.startswith("element vertex") else l
@@ -420,7 +428,7 @@ def main():
 
     out.mkdir(parents=True, exist_ok=True)
     write(out / "room.ply", marks)
-    write(out / (plys[0].stem + "_room.ply"), np.vstack([sa, marks]))
+    write(out / (plys[0].stem + "_room.ply"), np.vstack([sa, faint]))
     for f in ("background.webp", "scene_transform.json"):
         if (run / f).exists():
             shutil.copy(run / f, out / f)
