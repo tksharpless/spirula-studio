@@ -80,16 +80,17 @@ def read_points3D(path):
     xyz = np.empty((n, 3))
     err = np.empty(n)
     tracklen = np.empty(n, dtype=np.int64)
+    rgb = np.empty((n, 3), dtype=np.uint8)
     for i in range(n):
         pid = r.read("<Q")[0]
         xyz[i] = r.read("<3d")
-        r.read("<3B")
+        rgb[i] = r.read("<3B")
         err[i] = r.read("<d")[0]
         (tl,) = r.read("<Q")
         r.f.seek(tl * 8, 1)
         ids[i] = pid
         tracklen[i] = tl
-    return dict(ids=ids, xyz=xyz, error=err, track_len=tracklen)
+    return dict(ids=ids, xyz=xyz, rgb=rgb, error=err, track_len=tracklen)
 
 
 def qvec2rotmat(q):
