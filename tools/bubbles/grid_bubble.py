@@ -11,7 +11,8 @@ the parts holding cameras kept. At each level the cameras stand on, pieces
 holding cameras are joined to the main one by the cheapest path near that
 height, bad cells costing --bad-cost; any pieces left are joined in 3D the
 same way; paths are --corridor spacings wide. OUT_DIR gets bubble_grid.npz
-(signed distance, negative inside, and the grid's frame), bubble_mesh.ply
+(signed distance, negative inside, and the grid's frame), the same in a
+signed byte a cell for the web viewer (bubble_grid.bin), bubble_mesh.ply
 (its boundary faces) and, with --run, the boundary as faint splats added to
 the run's model, for the web viewer. Needs numpy and scipy.
 """
@@ -183,6 +184,15 @@ def main():
           f"(outside {good[~inP].mean():.1%})")
     np.savez_compressed(out / "bubble_grid.npz", sdf=sdf.astype(np.float32), origin=lo,
                         axes=E, cell=cell, up=up)
+    # For the web viewer: a line of JSON, then a signed byte per cell (C order).
+    step = cell / 16
+    q = np.clip(np.round(sdf / step), -127, 127).astype(np.int8)
+    hdr = dict(format="spirula-bubble-grid", version=1, shape=list(sdf.shape),
+               origin=[float(v) for v in lo], axes=E.tolist(), cell=float(cell), step=float(step),
+               up=[float(v) for v in up])
+    with open(out / "bubble_grid.bin", "wb") as f:
+        f.write((json.dumps(hdr) + "\n").encode())
+        f.write(q.tobytes())
 
     # Boundary faces as a mesh, in the dataset's frame.
     verts, faces = {}, []

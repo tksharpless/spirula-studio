@@ -98,11 +98,19 @@ reads back in, and the editor's moves and exports carry them.
 
 A splat model with a volume gets a **stay in viewing volume** checkbox, off by
 default, in all three viewers: the app (under Navigation; the header's balls,
-else the run's `bubbles.ply`), the training web viewer (from `/scene`) and the
-standalone viewer (from the header). Point clouds, meshes, dataset previews
-and the training viewport never offer it. The standalone viewer takes a
-dataset's `bubbles.ply` dropped on a model from an older run, placed by the
-run's `scene_transform.json`, and adopts its up when the model records none.
+else the run's `bubbles.ply`) and the training web viewer (from `/scene`).
+Point clouds, meshes, dataset previews and the training viewport never offer
+it.
+
+The standalone viewer has moved on to a grid volume instead of balls:
+`bubble_grid.bin` from `tools/bubbles/grid_bubble.py`, a line of JSON (grid
+shape, origin, axes, cell, step, up; dataset frame) then a signed byte of
+distance to the boundary per cell, negative inside. It comes with a model's
+folder, as `&bubbles=<url>`, or dropped on a loaded model, placed by the run's
+`scene_transform.json`, and its up stands in for one the model lacks. An eye
+that leaves it is pushed down the distance's gradient onto the boundary, so
+it slides along it; its centre is the mean of the inside cells. It ignores
+`comment spirula_view_ball`.
 
 With a volume, each viewer's Center menu gains **viewing volume center**, the
 volume-weighted mean of the balls, and picks it; a view still at home is

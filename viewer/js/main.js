@@ -98,7 +98,7 @@ async function boot() {
     if (bgUrl) await fetchBackground(bgUrl, bgFrame, 'user', false);
     else if (url && model) await fetchBackground(url.slice(0, url.lastIndexOf('/') + 1) + MODEL_SKY, null, 'model', true);
   } catch (e) { showToast('Background image: ' + e.message); }
-  // &bubbles=<url>: the dataset's viewing volume, placed by the run's
+  // &bubbles=<url>: the dataset's viewing volume (bubble_grid.bin), placed by the run's
   // scene_transform.json beside the model.
   const bubblesUrl = params.get('bubbles');
   if (bubblesUrl && model?.type === 'splat') {
@@ -108,7 +108,7 @@ async function boot() {
       if (st.ok) volume.trainFromWorld = await readTrainFromWorld(new File([await st.blob()], 'scene_transform.json'));
       const b = await fetch(bubblesUrl, { cache: 'no-cache' });
       if (!b.ok) throw new Error(`${b.status} ${bubblesUrl}`);
-      await attachBubbles(new File([await b.blob()], BUBBLES));
+      await attachGrid(new File([await b.blob()], GRID));
     } catch (e) { showToast('Viewing volume: ' + e.message); }
   }
 }
@@ -227,28 +227,54 @@ function upTransform() {
   if (opts.upAxis === 'file' && opts.fileUp) return levelTo(opts.fileUp);
   return opts.upAxis === 'y' ? [1,0,0, 0,0,1, 0,-1,0] : [1,0,0, 0,1,0, 0,0,1];
 }
-// The viewing volume a Spirula .ply records (comment spirula_view_ball, the
-// dataset's bubbles): [x, y, z, r] each, stored frame. While "stay inside" is
-// on, an eye that leaves their union goes to its nearest point, and a step
-// keeps to the ball it left: the app's data/ViewingVolume.h, ported.
-const volume = { balls: [], on: false, from: null,
+// The dataset's viewing volume, a grid of signed distance to its boundary
+// (bubble_grid.bin, written by tools/bubbles/grid_bubble.py): a line of JSON,
+// then one signed byte per cell in steps of `step`, negative inside, in the
+// dataset's frame. While "stay inside" is on, an eye that leaves it is pushed
+// back down the distance's gradient onto the boundary, so it slides along it.
+const volume = { grid: null, on: false,
   // The loaded splat model's: its training frame from the dataset's
   // (scene_transform.json beside it) and whether it is stored Y-up.
   trainFromWorld: null, yUp: false, center: null };
-function setVolume(balls) {
-  volume.balls = balls;
-  volume.from = null;
-  const row = $('stay-inside-row');
-  if (row) row.style.display = balls.length ? '' : 'none';
-  // The volume-weighted mean of the balls: the default centre with a volume.
-  let w = 0;
-  const c = [0, 0, 0];
-  for (const b of balls) {
-    const v = b[3] ** 3;
-    for (let k = 0; k < 3; k++) c[k] += v * b[k];
-    w += v;
+const flipY = v => volume.yUp ? [-v[0], -v[2], -v[1]] : v;   // its own inverse
+// Dataset frame to the model's stored frame, and back.
+function toStored(x) {
+  const T = volume.trainFromWorld;
+  if (T) x = [0, 1, 2].map(k => T.s * (T.R[k][0] * x[0] + T.R[k][1] * x[1] + T.R[k][2] * x[2]) + T.t[k]);
+  return flipY(x);
+}
+function fromStored(p) {
+  const T = volume.trainFromWorld;
+  p = flipY(p);
+  if (!T) return p;
+  const q = [0, 1, 2].map(k => (p[k] - T.t[k]) / T.s);
+  return [0, 1, 2].map(k => T.R[0][k] * q[0] + T.R[1][k] * q[1] + T.R[2][k] * q[2]);
+}
+// Signed distance at x (dataset frame), trilinear; past the grid, the gap to it added.
+function gridDistance(G, x) {
+  const g = [0, 1, 2].map(k => (G.axes[k][0] * x[0] + G.axes[k][1] * x[1] + G.axes[k][2] * x[2] - G.origin[k]) / G.cell - 0.5);
+  let beyond = 0, d = 0;
+  const i0 = [], f = [];
+  for (let k = 0; k < 3; k++) {
+    const n = G.shape[k];
+    const c = Math.min(Math.max(g[k], 0), n - 1);
+    beyond += (g[k] - c) ** 2;
+    i0[k] = Math.min(Math.floor(c), n - 2);
+    f[k] = c - i0[k];
   }
-  volume.center = w > 0 ? c.map(x => x / w) : null;
+  const [ny, nz] = [G.shape[1], G.shape[2]];
+  for (let c = 0; c < 8; c++) {
+    const o = [c >> 2 & 1, c >> 1 & 1, c & 1];
+    const w = o.reduce((m, b, k) => m * (b ? f[k] : 1 - f[k]), 1);
+    if (w) d += w * G.data[((i0[0] + o[0]) * ny + i0[1] + o[1]) * nz + i0[2] + o[2]];
+  }
+  return d * G.step + Math.sqrt(beyond) * G.cell;
+}
+function setVolume(grid) {
+  volume.grid = grid;
+  const row = $('stay-inside-row');
+  if (row) row.style.display = grid ? '' : 'none';
+  volume.center = grid ? toStored(grid.center) : null;
   const option = $('center-mode')?.querySelector(`option[value="${VOLUME_CENTER}"]`);
   if (option) option.disabled = !volume.center;
   if (volume.center) opts.centerMode = VOLUME_CENTER;
@@ -256,22 +282,26 @@ function setVolume(balls) {
   if ($('center-mode')) $('center-mode').value = String(opts.centerMode);
 }
 function keepInVolume() {
-  if (!volume.on || !volume.balls.length || camera.model === 'orthographic') return;
-  const U = upTransform(), p = mat3.mulVec(mat3.transpose(U), camera.pos), from = volume.from;
-  const gap = (b, q) => Math.hypot(q[0] - b[0], q[1] - b[1], q[2] - b[2]) - b[3];
-  const step = from ? v3.len(v3.sub(p, from)) : Infinity;
-  let best = Infinity, held = Infinity, closest = null, keep = null;
-  for (const b of volume.balls) {
-    const g = gap(b, p);
-    if (g <= b[3] * 1e-4) { volume.from = p; return; }
-    if (g < best) { best = g; closest = b; }
-    if (step < b[3] && g < held && gap(b, from) <= b[3] * 1e-4) { held = g; keep = b; }
+  const G = volume.grid;
+  if (!volume.on || !G || camera.model === 'orthographic') return;
+  const U = upTransform();
+  let x = fromStored(mat3.mulVec(mat3.transpose(U), camera.pos));
+  let d = gridDistance(G, x);
+  if (d <= 0) return;
+  // Down the gradient (central differences half a cell apart) onto the boundary.
+  for (let it = 0; it < 4 && d > 0; it++) {
+    const h = 0.5 * G.cell, grad = [0, 0, 0];
+    for (let k = 0; k < 3; k++) {
+      const a = [...x], b = [...x];
+      a[k] += h; b[k] -= h;
+      grad[k] = (gridDistance(G, a) - gridDistance(G, b)) / (2 * h);
+    }
+    const n = Math.hypot(...grad);
+    if (n < 1e-9) break;
+    x = x.map((v, k) => v - grad[k] / n * (d + 1e-3 * G.cell));
+    d = gridDistance(G, x);
   }
-  if (keep) { best = held; closest = keep; }
-  const s = closest[3] / (closest[3] + best);
-  const q = [0, 1, 2].map(k => closest[k] + (p[k] - closest[k]) * s);
-  volume.from = q;
-  const pos = mat3.mulVec(U, q);
+  const pos = mat3.mulVec(U, toStored(x));
   if (nav.mode === 'turntable' || nav.mode === 'trackball')
     camera.lookAt(pos, camera.target, camera.up());   // still facing the pivot, same roll
   else {
@@ -279,36 +309,35 @@ function keepInVolume() {
     camera.pos = pos;
   }
 }
-const BUBBLES = 'bubbles.ply';
-const isBubbles = (path) => path.toLowerCase().split('/').pop() === BUBBLES;
+const GRID = 'bubble_grid.bin';
+const isGrid = (path) => path.toLowerCase().split('/').pop() === GRID;
 
-// A dataset's bubbles.ply (ASCII x, y, z, radius in any order, and its up;
-// dataset frame) in the model's stored frame, by its scene_transform.json.
-async function bubblesInModel(file) {
-  const text = await file.text();
-  const end = text.indexOf('end_header');
-  if (!text.startsWith('ply') || end < 0 || !/^format ascii/m.test(text)) throw new Error('not an ASCII bubbles.ply');
-  const props = [...text.slice(0, end).matchAll(/^property \S+ (\S+)\s*$/gm)].map(m => m[1]);
-  const at = ['x', 'y', 'z', 'radius'].map(p => props.indexOf(p));
-  if (at.some(i => i < 0)) throw new Error('bubbles.ply needs x, y, z and radius');
+// A bubble_grid.bin: its header, cells and the centre of the inside, and its up
+// in the model's stored frame.
+async function readGrid(file) {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const nl = buf.indexOf(10);
+  if (nl < 0) throw new Error('not a bubble_grid.bin');
+  const h = JSON.parse(new TextDecoder().decode(buf.subarray(0, nl)));
+  if (h.format !== 'spirula-bubble-grid') throw new Error('not a bubble_grid.bin');
+  const n = h.shape[0] * h.shape[1] * h.shape[2];
+  const data = new Int8Array(buf.buffer, buf.byteOffset + nl + 1, n);
+  if (data.length !== n) throw new Error('bubble_grid.bin is cut short');
+  let cnt = 0;
+  const g = [0, 0, 0];
+  for (let i = 0, q = 0; i < h.shape[0]; i++)
+    for (let j = 0; j < h.shape[1]; j++)
+      for (let k = 0; k < h.shape[2]; k++, q++)
+        if (data[q] < 0) { g[0] += i; g[1] += j; g[2] += k; cnt++; }
+  if (!cnt) throw new Error('bubble_grid.bin holds no inside');
+  const gc = g.map((v, k) => h.origin[k] + (v / cnt + 0.5) * h.cell);
+  const center = [0, 1, 2].map(k => h.axes[0][k] * gc[0] + h.axes[1][k] * gc[1] + h.axes[2][k] * gc[2]);
+  const grid = { shape: h.shape, origin: h.origin, axes: h.axes, cell: h.cell, step: h.step, data, center };
+  let up = h.up || null;
   const T = volume.trainFromWorld;
-  const stored = v => volume.yUp ? [-v[0], -v[2], -v[1]] : v;
-  const u = /^comment spirula_up (\S+) (\S+) (\S+)\s*$/m.exec(text.slice(0, end));
-  let up = u ? [+u[1], +u[2], +u[3]] : null;
   if (up && T) up = [0, 1, 2].map(k => T.R[k][0] * up[0] + T.R[k][1] * up[1] + T.R[k][2] * up[2]);
-  const n = up ? Math.hypot(...up) : 0;
-  up = n > 1e-6 ? stored(up.map(x => x / n)) : null;
-  const balls = text.slice(text.indexOf('\n', end) + 1).split('\n').map(l => l.trim().split(/\s+/).map(Number))
-    .filter(v => v.length >= props.length && at.every(i => isFinite(v[i])) && v[at[3]] > 0)
-    .map(v => {
-      let c = at.slice(0, 3).map(i => v[i]), r = v[at[3]];
-      if (T) {
-        c = [0, 1, 2].map(k => T.s * (T.R[k][0] * c[0] + T.R[k][1] * c[1] + T.R[k][2] * c[2]) + T.t[k]);
-        r *= T.s;
-      }
-      return [...stored(c), r];
-    });
-  return { balls, up };
+  const un = up ? Math.hypot(...up) : 0;
+  return { grid, up: un > 1e-6 ? flipY(up.map(x => x / un)) : null };
 }
 
 // train_from_world of a run's scene_transform.json, or null.
@@ -320,16 +349,15 @@ async function readTrainFromWorld(file) {
   } catch { return null; }
 }
 
-// A bubbles.ply dropped on a loaded splat model becomes its viewing volume.
+// A bubble_grid.bin dropped on a loaded splat model becomes its viewing volume.
 // Its up stands in for one the model does not record; either way the view is
 // framed again about the volume's centre.
-async function attachBubbles(file) {
-  const { balls, up } = await bubblesInModel(file);
-  if (!balls.length) throw new Error('bubbles.ply holds no balls');
+async function attachGrid(file) {
+  const { grid, up } = await readGrid(file);
   if (up && !opts.fileUp) setRecordedUp(up);
-  setVolume(balls);
+  setVolume(grid);
   fitModel();
-  showToast(`Viewing volume: ${balls.length} balls${volume.trainFromWorld ? '' : ' (no scene_transform.json: dataset frame)'}`, false);
+  showToast(`Viewing volume: ${grid.shape.join(' x ')} grid${volume.trainFromWorld ? '' : ' (no scene_transform.json: dataset frame)'}`, false);
 }
 
 // A model that records its up is shown that way up; one that does not falls
@@ -356,14 +384,13 @@ async function urlHead(url) {
   reader.cancel().catch(() => {});
   return new TextDecoder().decode(await new Blob(parts).arrayBuffer()).slice(0, 1 << 16);
 }
-// A Spirula .ply's hints, in the frame the splats are stored in: its up
-// (null when none) and viewing-volume balls. The header is ASCII and ends
-// well inside 64 KiB.
+// A Spirula .ply's recorded up, in the frame the splats are stored in (null
+// when none). The header is ASCII and ends well inside 64 KiB.
 async function plyViewHints(file, yUp) {
   let head;
   try {
     head = file.urlStream ? await urlHead(file.urlStream) : await file.slice(0, 1 << 16).text();
-  } catch { return { up: null, balls: [] }; }
+  } catch { return { up: null }; }
   const end = head.indexOf('end_header');
   if (end >= 0) head = head.slice(0, end);
   // Recorded before the SuperSplat Y-up turn, which this viewer keeps.
@@ -373,9 +400,7 @@ async function plyViewHints(file, yUp) {
   let up = nums('spirula_up', 3)[0] || null;
   const n = up ? Math.hypot(up[0], up[1], up[2]) : 0;
   up = n > 1e-6 ? stored(up.map(x => x / n)) : null;
-  const balls = nums('spirula_view_ball', 4).filter(b => b[3] > 0)
-    .map(b => [...stored(b.slice(0, 3)), b[3]]);
-  return { up, balls };
+  return { up };
 }
 // Fit the camera to the current model using a robust (median-based) center
 // and radius — trained splats and generated meshes often contain far-away
@@ -552,10 +577,10 @@ async function load(input) {
   $('toast').style.display = 'none';
   const entries = toEntries(input);
   try {
-    // A dataset's bubbles.ply alone is the loaded splat model's viewing volume.
-    if (entries.length && entries.every(e => isBubbles(e.path))) {
-      if (model?.type !== 'splat') throw new Error('load a splat model first, then drop its dataset\'s bubbles.ply');
-      await attachBubbles(await entries[0].getFile());
+    // A dataset's bubble_grid.bin alone is the loaded splat model's viewing volume.
+    if (entries.length && entries.every(e => isGrid(e.path))) {
+      if (model?.type !== 'splat') throw new Error('load a splat model first, then drop its dataset\'s bubble_grid.bin');
+      await attachGrid(await entries[0].getFile());
       return;
     }
     if (looksLikeDataset(entries)) { await loadDataset(entries); return; }
@@ -601,8 +626,8 @@ async function loadSingleModel(entries) {
   // never thousands of unrelated dataset images.
   const needsSiblings = entries.some(e => /\.(gltf|obj)$/i.test(e.path));
   const looseSog = entries.some(e => /(^|\/)meta\.json$/i.test(e.path));   // its images are WebPs
-  const bubbles = entries.find(e => isBubbles(e.path));
-  entries = entries.filter(e => !isBubbles(e.path));
+  const bubbles = entries.find(e => isGrid(e.path));
+  entries = entries.filter(e => !isGrid(e.path));
   let wanted = entries.filter(e => /\.(ply|obj|gltf|glb|stl|spz|sog)$/i.test(e.path) ||
     (looseSog && /(^|\/)meta\.json$|\.webp$/i.test(e.path)) ||
     (needsSiblings && /\.(bin|mtl|png|jpg|jpeg|webp)$/i.test(e.path)));
@@ -610,14 +635,14 @@ async function loadSingleModel(entries) {
   const files = await Promise.all(wanted.map(e => e.getFile()));
   const res = await loadModel(files);
   const ply = res.kind === 'splat' && files.find(f => /\.ply$/i.test(f.name));
-  const hints = ply ? await plyViewHints(ply, !!res.data.yUp) : { up: null, balls: [] };
+  const hints = ply ? await plyViewHints(ply, !!res.data.yUp) : { up: null };
   setRecordedUp(hints.up);
   volume.yUp = res.kind === 'splat' && !!res.data.yUp;
   const modelEntry = entries.find(e => /\.ply$/i.test(e.path));
   const dir = modelEntry ? modelEntry.path.slice(0, modelEntry.path.lastIndexOf('/') + 1).toLowerCase() : null;
   const st = dir !== null && entries.find(e => e.path.toLowerCase() === dir + 'scene_transform.json');
   volume.trainFromWorld = st ? await readTrainFromWorld(await st.getFile()) : null;
-  setVolume(hints.balls);
+  setVolume(null);
   const firstModel = !model;
   if (dataset) { try { dsFree(); } catch {} }   // release the retained point cloud
   dataset = null;
@@ -661,8 +686,8 @@ async function loadSingleModel(entries) {
   $('st-file').textContent = name.length>22 ? '…'+name.slice(-21) : name;
   setStatus(model.type==='splat' ? 'Splat model loaded' : 'Mesh loaded', 'ok');
   await modelBackground(entries);
-  if (!hints.balls.length && bubbles && res.kind === 'splat') {
-    try { await attachBubbles(await bubbles.getFile()); } catch (e) { showToast('Viewing volume: ' + e.message); }
+  if (bubbles && res.kind === 'splat') {
+    try { await attachGrid(await bubbles.getFile()); } catch (e) { showToast('Viewing volume: ' + e.message); }
   }
   dirty = true;
 }
@@ -689,7 +714,7 @@ async function loadDataset(entries, token) {
     ? { ...parseDatasetComponent(token), components: dataset.components, selectedToken: token }
     : await loadDatasetFiles(entries);
   setRecordedUp(null);
-  setVolume([]);
+  setVolume(null);
 
   renderer.setDataset({ points: res.points, frustum: res.frustum });
   // Keep the wasm-side dataset resident so double-click point picking
@@ -1393,7 +1418,7 @@ function wireControls() {
   });
   bind('fov','input', e => { camera.fov = +e.target.value*Math.PI/180; fovMemory[camera.model] = camera.fov; $('v-fov').textContent = e.target.value+'°'; dirty=true; });
   bind('up-axis','change', e => setUpAxis(e.target.value));
-  bind('stay-inside','change', e => { volume.on = e.target.checked; volume.from = null; dirty = true; });
+  bind('stay-inside','change', e => { volume.on = e.target.checked; dirty = true; });
   bind('center-mode','change', e => setCenterMode(e.target.value));
   bind('flat-shade','change', e => { opts.flatShade = e.target.checked; dirty=true; });
   bind('mesh-color','change', e => { opts.meshColor = e.target.checked; dirty=true; });
