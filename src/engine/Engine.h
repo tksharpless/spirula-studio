@@ -355,6 +355,9 @@ void engine_set_background_step_params(uint32_t seed, float randomize_weight,
 // Training pushes splat coverage out where the background alone matches the
 // photo within `tolerance`; weight 0 turns it off. Vulkan, fused chain only.
 void engine_set_background_clear(float weight, float tolerance);
+// The cube's training gate: per view, mh x mw cells, each the photo's
+// background map (0-255). Armed by BackgroundStepConfig::gate_t.
+void engine_set_background_gate(const std::vector<uint32_t>& cells, int mh, int mw);
 // Viewer renders between engine_background_view(true, ...) and (false, ...)
 // bind no mask and draw grey, or the base fill with `show_base`, or this
 // step's draw with `show_draw`.
@@ -591,6 +594,8 @@ void engine_read_view_stats(std::vector<float>& cam_sum, std::vector<uint32_t>& 
 
 // bg_class_reg's viewing volume: x, y, z, radius per ball, training frame.
 void engine_set_bg_bubbles(const std::vector<float>& balls);
+// bubble_reg's grid Bubble, laid out as core/SplatVisitState.h says; empty = none.
+void engine_set_bubble_grid(const std::vector<float>& grid);
 
 int64_t engine_get_cur_num_splats();
 int64_t engine_get_max_num_splats();

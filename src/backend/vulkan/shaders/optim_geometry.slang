@@ -93,6 +93,7 @@ struct OptimGeoParams {
     float* depth_angular_bound;
     float4* far_clusters;  // far_opacity_weight's (far_count)
     float4* bg_bubbles;    // bg_class_weight's (bg_count)
+    float* bubble_grid;    // bubble_opacity_weight's (null when off)
     float depth_lr, depth_angular_lr;
     uint has_depth, depth_photo, depth_relative, depth_has_bound;
     float lr_means;
@@ -130,6 +131,7 @@ struct OptimGeoParams {
     float bg_weight;
     float bg_cx, bg_cy, bg_cz;
     float bg_lo, bg_hi, bg_near, bg_fp_ref;
+    float bubble_weight, bubble_margin;
 };
 
 // Data gradient for a PRIMS-wide attribute: decode from the 16-bit
@@ -213,7 +215,9 @@ void fused_optim_3dgs_geometry(uint3 wg: SV_GroupID,
                                  p.far_near, p.far_far, far_mean) + bg_class_weight(
                                  p.bg_bubbles, p.bg_count, p.bg_weight,
                                  float3(p.bg_cx, p.bg_cy, p.bg_cz), p.bg_lo, p.bg_hi,
-                                 p.bg_near, p.bg_fp_ref, far_mean, scale),
+                                 p.bg_near, p.bg_fp_ref, far_mean, scale) +
+                                 bubble_opacity_weight(p.bubble_grid, p.bubble_weight,
+                                 p.bubble_margin, far_mean),
                              p.mcmc_scale_reg_weight, p.max_gauss_ratio,
                              p.scale_regularization_weight,
                              p.erank_reg_weight, p.erank_reg_weight_s3,
@@ -436,9 +440,15 @@ void fused_optim_3dgs_geometry(uint3 wg: SV_GroupID,
             float3 new_mean = mean - lr_means * g1v /
                                          (oq_sqrt3(g2v * ibc2) +
                                           float3(kAdamEps));
+            const float dls = trim_move(p.bubble_grid, p.bubble_weight, mean, new_mean);
             p.means[3 * gid] = new_mean.x;
             p.means[3 * gid + 1] = new_mean.y;
             p.means[3 * gid + 2] = new_mean.z;
+            if (dls != 0.0f) {
+                p.scales[3 * gid] += dls;
+                p.scales[3 * gid + 1] += dls;
+                p.scales[3 * gid + 2] += dls;
+            }
             if (kNonShQuant != 0) {
                 [ForceUnroll]
                 for (int i = 0; i < 3; i++) {

@@ -402,6 +402,8 @@ void engine_clear_far_opacity() {
     DevicePool::global().free(PoolSlot::EngFarOpacityClusters);
     engine().bg_bubbles = DeviceVector<float4>();
     DevicePool::global().free(PoolSlot::EngBgClassBubbles);
+    engine().bubble_grid = DeviceVector<float>();
+    DevicePool::global().free(PoolSlot::EngBubbleGrid);
 }
 
 static float _dist3(const float4& a, const float4& b) {
@@ -470,6 +472,35 @@ void engine_set_bg_bubbles(const std::vector<float>& balls) {
         s.bg_bubbles_host.push_back({balls[i], balls[i + 1], balls[i + 2], balls[i + 3]});
     s.bg_bubbles = DeviceVector<float4>();
     DevicePool::global().free(PoolSlot::EngBgClassBubbles);
+}
+
+void engine_set_bubble_grid(const std::vector<float>& grid) {
+    auto& s = engine();
+    s.bubble_grid_host = grid;
+    s.bubble_grid = DeviceVector<float>();
+    DevicePool::global().free(PoolSlot::EngBubbleGrid);
+}
+
+static void _bubble_arm(SplatVisitState& visit, const OptimConfig& cfg, int64_t N) {
+    auto& s = engine();
+    if (!(cfg.bubble_reg_weight > 0.0f) || N <= 0 || s.bubble_grid_host.size() <= kBubbleHeader)
+        return;
+    if (!s.bubble_grid.data_ptr()) {
+        // The trim's centre: the cameras', in the training frame.
+        const auto& cams = s.projective_centers_host;
+        for (int a = 0; a < 3; ++a) s.bubble_grid_host[18 + a] = 0.0f;
+        for (const auto& c : cams) {
+            s.bubble_grid_host[18] += c.x / (float)cams.size();
+            s.bubble_grid_host[19] += c.y / (float)cams.size();
+            s.bubble_grid_host[20] += c.z / (float)cams.size();
+        }
+        s.bubble_grid.resize(PoolSlot::EngBubbleGrid, (int64_t)s.bubble_grid_host.size());
+        backend::memcpy_sync(s.bubble_grid.data_ptr(), s.bubble_grid_host.data(),
+            s.bubble_grid_host.size() * sizeof(float), backend::MemcpyKind::HostToDevice);
+    }
+    visit.bubble_grid = s.bubble_grid.data_ptr();
+    visit.bubble_weight = cfg.bubble_reg_weight / (float)N;
+    visit.bubble_margin = cfg.bubble_margin_cells * s.bubble_grid_host[3];
 }
 
 static void _bg_class_upload(EngineState& s) {
@@ -750,6 +781,7 @@ void engine_fused_proj_bwd_optim_step(int step, const OptimConfig& cfg) {
     visit.skip_unrendered_reg = cfg.reg_rendered_only;
     _far_opacity_arm(visit, cfg, N);
     _bg_class_arm(visit, cfg, N, step);
+    _bubble_arm(visit, cfg, N);
 
     auto call_dispatch = [&](auto fn) {
         fn(
@@ -893,6 +925,7 @@ void engine_optim_step(int step, const OptimConfig& cfg) {
     visit.skip_unrendered_reg = cfg.reg_rendered_only;
     _far_opacity_arm(visit, cfg, N);
     _bg_class_arm(visit, cfg, N, step);
+    _bubble_arm(visit, cfg, N);
 
     fused_optim_3dgs_geometry(
         N,

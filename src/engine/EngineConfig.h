@@ -139,6 +139,10 @@ struct OptimConfig {
     float bg_class_footprint_deg       = 3.0f;
     int   bg_class_start               = 0;
     int   bg_class_stop                = 0;
+    // Opacity penalty on splats centred inside the grid Bubble, past
+    // bubble_margin_cells of its cells from its boundary.
+    float bubble_reg_weight            = 0.0f;
+    float bubble_margin_cells          = 1.0f;
 
     // Soft on-screen size limit. The penalty enters the scale gradient
     // scaled by Adam's denominator, so it reads as the share of one full
@@ -389,6 +393,8 @@ struct BackgroundStepConfig {
     float    lr_sv_sharpness = 0.0f;
     float    lr_cube         = 0.0f;
     float    cube_smooth     = 0.0f;   // Laplacian weight on the cube's delta
+    int      start           = 0;      // first step the skybox trains; Adam counts from it
+    float    gate_t          = 0.0f;   // > 0: the cube's gate, this transmittance floor
     float    randomize_weight = 0.0f;
     uint32_t seed             = 0;
     bool     match_luminance  = false;   // randomized draw ^ per-image power

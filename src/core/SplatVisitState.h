@@ -30,7 +30,16 @@ struct SplatVisitState {
     int32_t   bg_count  = 0;
     float     bg_weight = 0.0f, bg_cx = 0.0f, bg_cy = 0.0f, bg_cz = 0.0f;
     float     bg_lo = 0.05f, bg_hi = 0.2f, bg_near = 1.0472f, bg_fp_ref = 0.0f;
+    // Opacity penalty inside the grid Bubble: bubble_opacity_weight's grid,
+    // null = off; bubble_margin in training units.
+    const float* bubble_grid = nullptr;
+    float     bubble_weight = 0.0f, bubble_margin = 0.0f;
 };
+
+// Grid Bubble: header nx, ny, nz, cell edge, a 3x3 matrix and offset to cell indices,
+// the trim weight (of bubble_weight), its start distance and the cameras' centre;
+// then signed distance per cell, negative inside, x slowest.
+constexpr int kBubbleHeader = 21;
 
 // The far penalty's opacity weight at `mean`. min(|x - c| - r) bounds the
 // distance to the nearest camera from below; a smoothstep from far_near to
@@ -76,11 +85,33 @@ SS_VISIT_FN float bg_class_weight(const SplatVisitState& v, float x, float y, fl
     return v.bg_weight * t * t * (3.0f - 2.0f * t) * fp;
 }
 
-// Both background-driven opacity terms, added to opacity_reg's weight.
+// The Bubble is free space kept conservatively clear of walls and things, so
+// a splat centred in it is a floater: no weight within bubble_margin of its
+// boundary, full at twice that depth. Mirrored in visit.slang.
+SS_VISIT_FN float bubble_opacity_weight(const SplatVisitState& v, float x, float y, float z) {
+    const float* g = v.bubble_grid;
+    if (!g || !(v.bubble_weight > 0.0f)) return 0.0f;
+    const int n0 = (int)g[0], n1 = (int)g[1], n2 = (int)g[2];
+    const int i = (int)floorf(g[4] * x + g[5] * y + g[6] * z + g[13]);
+    const int j = (int)floorf(g[7] * x + g[8] * y + g[9] * z + g[14]);
+    const int k = (int)floorf(g[10] * x + g[11] * y + g[12] * z + g[15]);
+    // Off the grid or past the start, splats are trim beyond the walls: kept pale.
+    const float trim = v.bubble_weight * g[16];
+    if (i < 0 || j < 0 || k < 0 || i >= n0 || j >= n1 || k >= n2) return trim;
+    const float depth = -g[kBubbleHeader + ((int64_t)i * n1 + j) * n2 + k];
+    float t = (depth - v.bubble_margin) / fmaxf(v.bubble_margin, 1e-6f);
+    t = fminf(fmaxf(t, 0.0f), 1.0f);
+    float u = (-depth - g[17]) / g[3];
+    u = fminf(fmaxf(u, 0.0f), 1.0f);
+    return v.bubble_weight * t * t * (3.0f - 2.0f * t) + trim * u * u * (3.0f - 2.0f * u);
+}
+
+// The background-driven opacity terms, added to opacity_reg's weight.
 SS_VISIT_FN float bg_opacity_weight(const SplatVisitState& v, float x, float y, float z,
                                     float sx, float sy, float sz) {
     return far_opacity_weight(v, x, y, z) +
-           bg_class_weight(v, x, y, z, fmaxf(sx, fmaxf(sy, sz)));
+           bg_class_weight(v, x, y, z, fmaxf(sx, fmaxf(sy, sz))) +
+           bubble_opacity_weight(v, x, y, z);
 }
 
 SS_VISIT_FN uint32_t visit_step(uint32_t c, bool rendered) {

@@ -432,7 +432,7 @@ struct OptimGeoParams {
     uint64_t nq_means_bounds, nq_quats_bounds, nq_scales_bounds,
         nq_opacities_bounds, nq_dc_bounds;
     uint64_t depth_states, depth_information, depth_centers, depth_cameras, depth_angular_bound;
-    uint64_t far_clusters, bg_bubbles;
+    uint64_t far_clusters, bg_bubbles, bubble_grid;
     float depth_lr, depth_angular_lr;
     uint32_t has_depth, depth_photo, depth_relative, depth_has_bound;
     float lr_means, lr_quats, lr_scales, lr_opacs, lr_features_dc;
@@ -450,8 +450,9 @@ struct OptimGeoParams {
     float far_weight, far_near, far_far;
     int32_t bg_count;
     float bg_weight, bg_cx, bg_cy, bg_cz, bg_lo, bg_hi, bg_near, bg_fp_ref;
+    float bubble_weight, bubble_margin;
 };
-static_assert(sizeof(OptimGeoParams) == 50 * 8 + 46 * 4,
+static_assert(sizeof(OptimGeoParams) == 51 * 8 + 48 * 4,
               "params layout must match the slang struct");
 
 int64_t tv_numel(const TorchTensorView& tv) {
@@ -663,6 +664,9 @@ void fused_optim_3dgs_geometry(
     p.bg_cx = visit.bg_cx; p.bg_cy = visit.bg_cy; p.bg_cz = visit.bg_cz;
     p.bg_lo = visit.bg_lo; p.bg_hi = visit.bg_hi;
     p.bg_near = visit.bg_near; p.bg_fp_ref = visit.bg_fp_ref;
+    p.bubble_grid = vkk::or_fallback(visit.bubble_grid);
+    p.bubble_weight = visit.bubble_grid ? visit.bubble_weight : 0.0f;
+    p.bubble_margin = visit.bubble_margin;
     p.depth_states = vkk::or_fallback(depth.states);
     p.depth_information = vkk::or_fallback(depth.information);
     p.depth_centers = vkk::or_fallback(depth.centers);

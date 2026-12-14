@@ -326,6 +326,11 @@ public:
     void adopt_viewing_volume();
     std::vector<float> view_balls;
     std::vector<float> bg_class_balls;   // the same, unless bg_sweet_* differ
+    // The dataset's bubble_grid.bin (tools/bubbles/grid_bubble.py), training
+    // frame, laid out for the engine.
+    void adopt_bubble_grid();
+    void adopt_background_gate();
+    std::vector<float> bubble_grid;
     // The whole seed cloud (parsed frame) and which of it the part owns, kept
     // from before the partition cut it down: what the region masks project.
     std::vector<double> roi_cloud;

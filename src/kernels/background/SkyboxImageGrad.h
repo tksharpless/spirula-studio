@@ -13,6 +13,8 @@ struct SkyboxImageGrad {
     int draw = 0;                          // the randomized draw is on
     const uint8_t* draw_mask = nullptr;    // [B, mask_h, mask_w]; bit 1 keeps the skybox
     int mask_h = 0, mask_w = 0;
+    // Vulkan cube only: the decide-once training gate (background_cube.slang).
+    uint32_t* gate = nullptr;
 };
 
 #ifdef __CUDACC__

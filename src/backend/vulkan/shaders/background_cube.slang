@@ -140,7 +140,24 @@ void background_cube_fwd(uint3 gtid: SV_DispatchThreadID, uniform CubeFwdParams 
     p.out_img[3 * pix + 2] = color.z;
 }
 
-struct CubeBwdParams {  // 112 bytes: pushed directly
+// The decide-once gate: header mh, mw, the transmittance floor's bits, then
+// from [4] each batch image's view; cells from [16], low byte the photo's
+// background map, bits 8-9 the decision (1 trains the skybox, 2 not).
+float3 bg_gate(uint* gate, float t, uint b, uint x, uint y, uint W, uint H, float3 g) {
+    uint mh = gate[0], mw = gate[1];
+    uint mx = min(mw - 1u, x * mw / W), my = min(mh - 1u, y * mh / H);
+    uint i = 16u + (gate[4u + b] * mh + my) * mw + mx;
+    uint c = gate[i];
+    if ((c >> 8) == 0u) {
+        // First sight: any pixel that says no wins, and none trains yet.
+        bool train = t > asfloat(gate[2]) && (c & 255u) >= 128u;
+        InterlockedMax(gate[i], (c & 255u) | ((train ? 1u : 2u) << 8));
+        return float3(0.0f);
+    }
+    return (c >> 8) == 1u ? g : float3(0.0f);
+}
+
+struct CubeBwdParams {  // 128 bytes: pushed directly
     float* viewmats;
     float4* intrins;
     float* dist_coeffs;
@@ -157,6 +174,8 @@ struct CubeBwdParams {  // 112 bytes: pushed directly
     uint32_t draw, masked;
     int mask_h, mask_w;
     uint32_t has_vis;
+    uint* gate;           // bg_gate's, used if has_gate
+    uint32_t has_gate, _pad;
 };
 
 [shader("compute")]
@@ -174,6 +193,8 @@ void background_cube_bwd(uint3 gtid: SV_DispatchThreadID, uniform CubeBwdParams 
         g = skybox_image_grad(p.v_render, p.transmittance, p.draw != 0, p.masked != 0,
                               p.draw_mask, p.mask_w, p.mask_h, bi, px, py, p.width,
                               p.height, pix);
+        if (p.has_gate != 0u)
+            g = bg_gate(p.gate, p.transmittance[pix], bi, px, py, p.width, p.height, g);
         // dL/d(post-clamp) -> dL/d(pre-clamp): zero where the clamp kicked in.
         if (p.out_color[3 * pix] == 0.0f || !_cube_finite(g.x)) g.x = 0.0f;
         if (p.out_color[3 * pix + 1] == 0.0f || !_cube_finite(g.y)) g.y = 0.0f;

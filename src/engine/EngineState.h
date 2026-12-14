@@ -518,6 +518,13 @@ struct EngineBackground {
     DeviceVector<float> cube_vis;
     bool cube_optim_initialized = false;
 
+    // The cube's decide-once training gate (background_cube.slang's bg_gate):
+    // cells per view, kept on the device once uploaded; on when gate_t > 0.
+    std::vector<uint32_t> gate_host;
+    DeviceVector<uint32_t> gate;
+    int gate_mh = 0, gate_mw = 0;
+    float gate_t = 0.0f;
+
     // AppearanceChainParams::clear_*, armed per step by the loss.
     float clear_weight = 0.0f;
     float clear_tolerance = 0.05f;
@@ -755,6 +762,9 @@ struct EngineState {
     DeviceVector<float4> bg_bubbles;
     std::vector<float4> bg_bubbles_host;
     float bg_c0[3] = {0.0f, 0.0f, 0.0f};
+    // The grid Bubble, laid out as SplatVisitState.h's kBubbleHeader says.
+    DeviceVector<float> bubble_grid;
+    std::vector<float> bubble_grid_host;
     // Top-level scalars + flags shared across sections.
     std::string primitive;
     int64_t cur_num_splats = 0;

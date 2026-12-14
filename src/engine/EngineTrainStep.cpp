@@ -173,6 +173,7 @@ static std::map<std::string, float> _engine_step_fwd_bwd_only(
     engine().grad.fp32_geometry = cfg.optim.keep_fp32_geometry_grad;
 
     _set_cur_cam_indices(bilagrid_cam_indices);
+    engine().background.gate_t = cfg.background.gate_t;
     engine_max_weight_begin_step(step, max_steps, cfg.densify);
 
     // A tile the mask excludes entirely is read by no term of the loss, so it

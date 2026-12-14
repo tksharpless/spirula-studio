@@ -28,8 +28,10 @@ struct CubeBwdParams {
     uint32_t draw, masked;
     int32_t mask_h, mask_w;
     uint32_t has_vis;
+    uint64_t gate;
+    uint32_t has_gate, _pad;
 };
-static_assert(sizeof(CubeBwdParams) == 9 * 8 + 10 * 4, "params layout must match the slang struct");
+static_assert(sizeof(CubeBwdParams) == 10 * 8 + 12 * 4, "params layout must match the slang struct");
 
 // Mirrors CubeSmoothParams.
 struct CubeSmoothParams {
@@ -145,6 +147,8 @@ void render_background_cube_backward(
     p.masked = grad.draw && grad.draw_mask ? 1u : 0u;
     p.mask_h = grad.mask_h;
     p.mask_w = grad.mask_w;
+    p.gate = vkk::or_fallback(grad.gate);
+    p.has_gate = grad.gate ? 1u : 0u;
     vkk::dispatch("background_cube.background_cube_bwd", backend::vk::SpecList{cd.dist},
                   (uint32_t)((w + 127) / 128), (uint32_t)h, (uint32_t)b, &p, sizeof(p));
 }

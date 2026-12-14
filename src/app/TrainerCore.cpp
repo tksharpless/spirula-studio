@@ -15,6 +15,7 @@
 #include "core/Tensor.h"
 #include "data/SceneTransform.h"
 #include "data/ViewingVolume.h"
+#include "core/SplatVisitState.h"
 #include "app/EvalMetrics.h"
 #include "checkpoint/Adapt.h"
 #include "checkpoint/Resume.h"
@@ -844,6 +845,8 @@ EngineStepConfig build_step_config(const TrainConfig& c, const RunState& st, int
     cfg.optim.bg_class_footprint_deg      = c.bg_class_footprint;
     cfg.optim.bg_class_start              = c.bg_class_start;
     cfg.optim.bg_class_stop               = c.bg_class_stop;
+    cfg.optim.bubble_reg_weight           = c.bubble_reg;
+    cfg.optim.bubble_margin_cells         = c.bubble_margin;
     cfg.optim.max_screen_size             = c.max_screen_size;
     cfg.optim.max_screen_size_penalty     = c.max_screen_size_penalty;
     cfg.optim.use_scale_agnostic_mean     = c.use_scale_agnostic_mean;
@@ -1004,6 +1007,15 @@ EngineStepConfig build_step_config(const TrainConfig& c, const RunState& st, int
         cfg.background.lr_sv_sharpness = c.background_sv_sharpness_lr;
         cfg.background.lr_cube = c.background_cube_lr;
         cfg.background.cube_smooth = c.background_cube_smooth;
+        // Held at its start (the prior) until background_start.
+        cfg.background.start = c.background_start;
+        if (step < c.background_start) {
+            cfg.background.lr_dc = cfg.background.lr_sh = cfg.background.lr_cube = 0.0f;
+            cfg.background.lr_sv_color = cfg.background.lr_sv_site = 0.0f;
+            cfg.background.lr_sv_sharpness = 0.0f;
+        } else {
+            cfg.background.gate_t = c.background_gate;
+        }
     }
     cfg.background.seed = (uint32_t)(step & 0x7FFFFFFF);
 
@@ -1082,6 +1094,81 @@ void TrainerSession::adopt_viewing_volume() {
                                                cfg.bg_sweet_margin), bg_class_balls);
 }
 
+// A line of JSON (shape, origin, axes, cell, step), then a signed byte of
+// distance per cell, negative inside, in the dataset's frame: grid index a
+// is floor((axes[a] . x - origin[a]) / cell).
+void TrainerSession::adopt_bubble_grid() {
+    bubble_grid.clear();
+    std::error_code ec;
+    fs::path dir = fs::path(cfg.data);
+    if (!fs::is_directory(dir, ec)) dir = dir.parent_path();
+    const fs::path path = dir / "bubble_grid.bin";
+    if (!fs::is_regular_file(path, ec)) return;
+    std::ifstream f(path, std::ios::binary);
+    std::string line;
+    if (!std::getline(f, line)) return;
+    const JsonValue h = json_parse(line);
+    const JsonValue* shape = h.find("shape");
+    const JsonValue* origin = h.find("origin");
+    const JsonValue* axes = h.find("axes");
+    if (!shape || !origin || !axes || shape->arr.size() != 3 || origin->arr.size() != 3 ||
+        axes->arr.size() != 3)
+        return;
+    const int64_t n[3] = {shape->arr[0].as_int(), shape->arr[1].as_int(), shape->arr[2].as_int()};
+    const double cell = h.get_double("cell", 0.0), step = h.get_double("step", 0.0);
+    const double s = (double)cfg.relative_scale.value_or(1.0f);
+    if (!(cell > 0.0) || !(step > 0.0) || n[0] <= 0 || n[1] <= 0 || n[2] <= 0) return;
+    std::vector<int8_t> q((size_t)(n[0] * n[1] * n[2]));
+    if (!f.read((char*)q.data(), (std::streamsize)q.size())) return;
+    // A training-frame point t is at x = t / s + centre.
+    bubble_grid.assign(kBubbleHeader, 0.0f);
+    bubble_grid[3] = (float)(cell * s);
+    for (int a = 0; a < 3; a++) {
+        bubble_grid[a] = (float)n[a];
+        double off = -origin->arr[a].as_double();
+        for (int b = 0; b < 3; b++) {
+            const double e = axes->arr[a].arr.size() == 3 ? axes->arr[a].arr[b].as_double() : 0.0;
+            bubble_grid[4 + 3 * a + b] = (float)(e / (s * cell));
+            off += e * ds.center[b];
+        }
+        bubble_grid[13 + a] = (float)(off / cell);
+    }
+    // Trim from one cell short of where the stored distance saturates.
+    bubble_grid[16] = cfg.bubble_trim;
+    bubble_grid[17] = (float)((127.0 * step - cell) * s);
+    bubble_grid.reserve(kBubbleHeader + q.size());
+    for (int8_t v : q) bubble_grid.push_back((float)(v * step * s));
+}
+
+// The cube's training gate, per view 96 x 96 cells: the photo's background
+// map from background_maps (<stem>.png, white where the photo matches the
+// stacked sky), or 255 where there is none (warped faces, no folder).
+void TrainerSession::adopt_background_gate() {
+    if (!(cfg.background_gate > 0.0f)) return;
+    constexpr int kCells = 96;
+    const int64_t n_post = post.n_post > 0 ? post.n_post : (int64_t)ds.image_filenames.size();
+    std::vector<uint32_t> cells((size_t)(n_post * kCells * kCells), 255u);
+    if (!cfg.background_maps.empty() && !post.any_warp) {
+        fs::path dir(cfg.background_maps);
+        if (dir.is_relative()) dir = fs::path(cfg.data) / dir;
+        for (size_t i = 0; i < ds.image_filenames.size() && (int64_t)i < n_post; ++i) {
+            const fs::path f = dir / (fs::path(ds.image_filenames[i]).stem().string() + ".png");
+            int w = 0, h = 0, ch = 0;
+            uint8_t* px = stbi_load(f.string().c_str(), &w, &h, &ch, 1);
+            if (!px)
+                throw std::runtime_error(lfmt(lmsg::err_bad_flag_value,
+                                              {"--background-maps", f.string()}));
+            uint32_t* out = cells.data() + i * kCells * kCells;
+            for (int y = 0; y < kCells; ++y)
+                for (int x = 0; x < kCells; ++x)
+                    out[y * kCells + x] = px[(size_t)((y * 2 + 1) * h / (2 * kCells)) * w +
+                                             (x * 2 + 1) * w / (2 * kCells)];
+            stbi_image_free(px);
+        }
+    }
+    engine_set_background_gate(cells, kCells, kCells);
+}
+
 // Flat, one key per flag: a key that followed the field table's heading
 // moved whenever a flag was reshuffled, and readers fell back to the default.
 // Macro flags are written beside what they resolved to; config/TrainConfigJson.h.
@@ -1146,6 +1233,8 @@ void TrainerSession::write_run_record(const char* status, const std::string& err
         if (!fs::is_directory(dir, ec)) dir = dir.parent_path();
         if (fs::is_regular_file(dir / "bubbles.ply", ec))
             w.field("bubbles", (dir / "bubbles.ply").string());
+        if (fs::is_regular_file(dir / "bubble_grid.bin", ec))
+            w.field("bubble_grid", (dir / "bubble_grid.bin").string());
     }
     w.field_raw("resume", str_or_null(cfg.resume));
     w.field_raw("log", str_or_null(run_log));
@@ -2047,6 +2136,9 @@ void TrainerSession::setup_engine_steps() {
         post.redistort_models, post.redistort_params,
         ds.train_indices, ds.val_indices);
     engine_set_bg_bubbles(bg_class_balls);
+    adopt_bubble_grid();
+    engine_set_bubble_grid(bubble_grid);
+    adopt_background_gate();
     engine_set_view_stats(dm.deficit_sampling);
     setup_val_views();
 

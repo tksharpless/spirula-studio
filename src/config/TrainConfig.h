@@ -212,6 +212,9 @@ inline bool train_choice_valid(const std::string& value, const char* choices) {
     X(bool, background_match_luminance, false, "splats", "advanced", "")     \
     X(float, background_clear_weight, 0.0f, "splats", "advanced", "")        \
     X(float, background_clear_tolerance, 0.05f, "splats", "advanced", "")    \
+    X(int, background_start, 0, "splats", "advanced", "")                    \
+    X(float, background_gate, 0.0f, "splats", "advanced", "")                \
+    X(std::string, background_maps, "", "splats", "advanced", "<data>/<folder>") \
     X(float, viewer_kernel_fraction, 0.3f, "splats", "advanced", "")         \
     X(std::optional<float>, scale_init, 0.35f, "splats", "advanced", "") \
     X(std::optional<float>, opacity_init, std::nullopt, "splats", "advanced", "") \
@@ -334,6 +337,9 @@ inline bool train_choice_valid(const std::string& value, const char* choices) {
     X(int, bg_class_stop, 0, "shape", "expert", "")                          \
     X(float, bg_sweet_scale, 1.25f, "shape", "expert", "")                   \
     X(float, bg_sweet_margin, 0.1f, "shape", "expert", "")                   \
+    X(float, bubble_reg, 0.0f, "shape", "advanced", "")                      \
+    X(float, bubble_margin, 1.0f, "shape", "expert", "")                     \
+    X(float, bubble_trim, 0.0f, "shape", "advanced", "")                     \
     X(bool, reg_rendered_only, true, "shape", "advanced", "")                \
     X(float, scale_reg, 0.01f, "shape", "basic", "")                         \
     X(float, opacity_reg_decay_power, 1.0f, "shape", "expert", "")           \

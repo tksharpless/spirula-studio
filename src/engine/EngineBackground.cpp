@@ -376,6 +376,38 @@ void engine_set_background_clear(float weight, float tolerance) {
     bg.clear_tolerance = tolerance;
 }
 
+void engine_set_background_gate(const std::vector<uint32_t>& cells, int mh, int mw) {
+    auto& bg = engine().background;
+    bg.gate_host = cells;
+    bg.gate_mh = mh;
+    bg.gate_mw = mw;
+    bg.gate = DeviceVector<uint32_t>();
+}
+
+// The gate's buffer, its header rewritten for this batch, or null when off.
+static uint32_t* _bg_gate_arm(int C_batch) {
+    auto& bg = engine().background;
+    const auto& cams = engine().bilagrid_cur_cam_indices;
+    constexpr int kHeader = 16, kMaxBatch = kHeader - 4;
+    if (!(bg.gate_t > 0.0f) || bg.gate_host.empty() || C_batch > kMaxBatch ||
+        cams.size() < C_batch)
+        return nullptr;
+    if (!bg.gate.data_ptr()) {
+        std::vector<uint32_t> init(kHeader, 0u);
+        init.insert(init.end(), bg.gate_host.begin(), bg.gate_host.end());
+        bg.gate.resize(PoolSlot::EngBgGate, (int64_t)init.size());
+        backend::memcpy_sync(bg.gate.data_ptr(), init.data(), init.size() * sizeof(uint32_t),
+                             backend::MemcpyKind::HostToDevice);
+    }
+    uint32_t head[4] = {(uint32_t)bg.gate_mh, (uint32_t)bg.gate_mw, 0u, (uint32_t)C_batch};
+    std::memcpy(&head[2], &bg.gate_t, sizeof(float));
+    backend::memcpy_sync(bg.gate.data_ptr(), head, sizeof(head),
+                         backend::MemcpyKind::HostToDevice);
+    backend::memcpy_async(bg.gate.data_ptr() + 4, cams.data_ptr(), C_batch * sizeof(int32_t),
+                          backend::MemcpyKind::DeviceToDevice, backend::kDefaultStream);
+    return bg.gate.data_ptr();
+}
+
 
 // ============================================================================
 // The background's share of the appearance chain: the base, the draw, and the
@@ -510,6 +542,7 @@ void _engine_background_skybox_backward(const AppearanceChainParams& p,
         return;
     }
     if (cube) {
+        grad.gate = _bg_gate_arm(C_batch);
         render_background_cube_backward(
             W, H, engine().camera.model_str, engine().camera.distortion_str, vs.viewmats,
             vs.intrins, vs.dist_coeffs, bg.cube_size, image, grad,
@@ -559,6 +592,7 @@ static void _engine_background_sv_optim_step(int step, const BackgroundStepConfi
     const int64_t K = bg.sv_cells;
     if (K == 0 || bg.sv_params.size() != 7 * K) return;
     float* v_sv = DevicePool::global().acquire<float>(PoolSlot::EngBgSkyVSv, (size_t)(7 * K));
+    const int adam_step = std::max(1, step - cfg.start + 1);
     DeviceVector<int32_t> no_per_splat_steps;
     const struct { int64_t first, count; float lr; } ranges[] = {
         {0, 3 * K, cfg.lr_sv_site},
@@ -570,8 +604,8 @@ static void _engine_background_sv_optim_step(int step, const BackgroundStepConfi
         fused_adam_step(
             r.count, _flat_fnd(bg.sv_params.data_ptr() + r.first, r.count),
             _flat_fnd(v_sv + r.first, r.count), _flat_fnd(bg.sv_g1.data_ptr() + r.first, r.count),
-            _flat_fnd(bg.sv_g2.data_ptr() + r.first, r.count), r.lr, step + 1, no_per_splat_steps,
-            /*l2_reg=*/0.0f, /*l2_reg_offset=*/0.0f, SbOptimCells{},
+            _flat_fnd(bg.sv_g2.data_ptr() + r.first, r.count), r.lr, adam_step,
+            no_per_splat_steps, /*l2_reg=*/0.0f, /*l2_reg_offset=*/0.0f, SbOptimCells{},
             /*grad_scale=*/1.0f, /*zero_grad=*/false);
     }
 }
@@ -585,11 +619,12 @@ static void _engine_background_cube_optim_step(int step, const BackgroundStepCon
     float* v = DevicePool::global().acquire<float>(PoolSlot::EngBgSkyVCube, (size_t)n);
     const TorchTensorView v_tv((uint64_t)v, 4, {n});
     background_cube_smooth_grad(bg.cube_size, _dv_tv(bg.cube_delta), cfg.cube_smooth, v_tv);
+    const int adam_step = std::max(1, step - cfg.start + 1);
     DeviceVector<int32_t> no_per_splat_steps;
     fused_adam_step(
         n, _flat_fnd(bg.cube_delta.data_ptr(), n), _flat_fnd(v, n),
         _flat_fnd(bg.cube_g1.data_ptr(), n), _flat_fnd(bg.cube_g2.data_ptr(), n), cfg.lr_cube,
-        step + 1, no_per_splat_steps, /*l2_reg=*/0.0f, /*l2_reg_offset=*/0.0f, SbOptimCells{},
+        adam_step, no_per_splat_steps, /*l2_reg=*/0.0f, /*l2_reg_offset=*/0.0f, SbOptimCells{},
         /*grad_scale=*/1.0f, /*zero_grad=*/false);
 }
 
@@ -619,7 +654,7 @@ void engine_background_optim_step(int step, const BackgroundStepConfig& cfg) {
         PoolSlot::EngBgSkyVSh, (size_t)n * 3);
 
     DeviceVector<int32_t> no_per_splat_steps;
-    int32_t adam_step = step + 1;
+    int32_t adam_step = std::max(1, step - cfg.start + 1);
 
     if (cfg.lr_dc > 0.0f) {
         fused_adam_step(

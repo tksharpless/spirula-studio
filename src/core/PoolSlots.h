@@ -132,6 +132,8 @@ enum class SaveClass : uint8_t {
   X(EngProjectiveCenters, "eng.projective_centers", Other, Never) \
   X(EngFarOpacityClusters, "eng.far_opacity_clusters", Other, Never) \
   X(EngBgClassBubbles, "eng.bg_class_bubbles", Other, Never) \
+  X(EngBubbleGrid, "eng.bubble_grid", Other, Never) \
+  X(EngBgGate, "eng.bg.gate", Appearance, Never) \
   X(EngMaxWeight                   , "eng.max_weight",                    Splat    , Never) \
   X(EngDensifyWorldGradScore       , "eng.densify.world_grad_score",      Splat    , Never) \
   X(EngDensifySampleScore          , "eng.densify.sample_score",          Splat    , Never) \
