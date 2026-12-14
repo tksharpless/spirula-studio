@@ -12,11 +12,12 @@ With --walls (walls.py), walls and solid cells stay outside and no path
 crosses them. At each level the cameras stand on, pieces
 holding cameras are joined to the main one by the cheapest path near that
 height, bad cells costing --bad-cost; any pieces left are joined in 3D the
-same way; paths are --corridor spacings wide. OUT_DIR gets bubble_grid.npz
-(signed distance, negative inside, and the grid's frame), the same in a
-signed byte a cell for the web viewer (bubble_grid.bin), bubble_mesh.ply
-(its boundary faces) and, with --run, the boundary as faint splats added to
-the run's model, for the web viewer. Needs numpy and scipy.
+same way; paths are --corridor spacings wide, and with --widen so are
+narrower necks. OUT_DIR gets bubble_grid.npz (signed distance, negative
+inside, and the grid's frame), the same in a signed byte a cell for the
+trainer and web viewer (bubble_grid.bin), bubble_mesh.ply (its boundary
+faces) and, with --run, the boundary as faint splats added to the run's
+model, for the web viewer. Needs numpy and scipy.
 """
 import argparse
 import json
@@ -84,6 +85,8 @@ def main():
     ap.add_argument("--bad-cost", type=float, default=10.0)
     ap.add_argument("--corridor", type=float, default=3.0, help="width of joining paths, spacings")
     ap.add_argument("--walls", help="walls.py's .npz: walls and solid cells stay outside")
+    ap.add_argument("--widen", action="store_true",
+                    help="widen necks narrower than a corridor (better left to after training)")
     ap.add_argument("--around", type=float, default=0.0,
                     help="keep this many spacings around each camera (0: none)")
     a = ap.parse_args()
@@ -197,11 +200,11 @@ def main():
         inside |= ndimage.binary_dilation(path, wid) & ~blocked
         print("joined two pieces in 3D")
     inside &= ~blocked
-    # Necks narrower than a corridor, such as a doorway, widen to one.
+    # With --widen, necks narrower than a corridor, such as a doorway, widen to one.
     wide = ndimage.binary_opening(inside, wid)
     stay = np.where(inside, cost, 1e6)
     widened = 0
-    for _ in range(50):
+    for _ in range(50 if a.widen else 0):
         lab, ks = camera_pieces(wide)
         if len(ks) <= 1:
             break
