@@ -2,6 +2,9 @@
 """Find a room's floor, walls and ceiling, and where the photos see them.
 
     python tools/bubbles/room_planes.py SPARSE_DIR RUN_DIR OUT_DIR [--up x,y,z]
+        [--rooms ROOMS_NPZ --room K]
+
+With --rooms (rooms.py's), one room: its photos and the points nearest it.
 
 Tie points crowd on texture, so plain walls are found where they meet the
 ceiling, a line that catches tie points and that furniture rarely hides.
@@ -12,14 +15,21 @@ ring, in plan, are searched for straight runs (--line-tol, --min-line); each
 run, split at gaps over --gap and kept if --min-len long and --min-density
 populated, and merged with its near twins (--merge-deg, --merge-off), is a
 panel. The room's outline is the inner hull of the panels that are nearest
-some way from the cameras' centre (--extend, --min-arc); its edges are walls
-from floor to ceiling, and the floor and ceiling span it. Each plane gets cells --cell point spacings
+some way from the cameras' centre (--extend, --min-arc). A line under the
+ceiling may be a soffit's, a ceiling step's or a duct's face in front of the
+wall, so a side goes back (within --back) to the densest layer of points at --mid
+of the height where --behind times more stand there than on the line, and
+a face left --hang or more in front is a hanging panel down to its lowest
+points. The edges are walls from floor to
+ceiling, and the floor and ceiling span them. Each plane gets cells --cell point spacings
 wide. Each photo's coarse depth map (--model-grid) is built from RUN_DIR's
 splats at least --model-alpha opaque, each over its footprint; a photo with a cell in frame
 finds the model there or a little behind (wall), only --open-gap of the
 room's radius or more beyond it, nothing (sky), or something well in front
 (blocked). Openings are proven by sightlines: rays from photos to tie points
-they matched well past a wall (--beyond-min) that cross it, dense rectangles
+they matched well past a wall (--beyond-min) that cross it, a point that
+mirrors one of the room's own across the wall (--mirror, --mirror-color)
+being a reflection, dense rectangles
 of them (--open-cell, --open-min, --open-count); one reaching near the floor
 (--door-floor) is a door, taken down to it. Elsewhere a cell is a hole when
 its sky and beyond photos number --min-obs and outnumber the wall ones. OUT_DIR gets room.ply (opaque tiles: wall in
@@ -107,12 +117,40 @@ def main():
                     help="an opening starting this low (share of wall height) is a door")
     ap.add_argument("--open-gap", type=float, default=0.15,
                     help="open: the model only this far past, a share of the room's radius")
+    ap.add_argument("--rooms", help="rooms.py's .npz: fit one of its rooms (--room)")
+    ap.add_argument("--room", type=int, default=1)
+    ap.add_argument("--room-reach", type=float, default=0.3,
+                    help="its points: this far outside it, a share of the height")
+    ap.add_argument("--mid", type=float, nargs=2, default=[0.25, 0.6],
+                    help="walls: the densest layer of points at these shares of the height")
+    ap.add_argument("--back", type=float, default=0.3,
+                    help="walls: searched this far behind the line under the ceiling")
+    ap.add_argument("--behind", type=float, default=3.0,
+                    help="...and moved where this many times the points stand there as on it")
+    ap.add_argument("--hang", type=float, default=0.03,
+                    help="a face this far in front of its wall hangs from the ceiling")
+    ap.add_argument("--mirror", type=float, default=3.0, help="reflections: point spacings")
+    ap.add_argument("--mirror-color", type=float, default=40.0)
     a = ap.parse_args()
     run, out = Path(a.run), Path(a.out)
 
     pts = read_points3D(Path(a.sparse) / "points3D.bin")
-    X = pts["xyz"][pts["track_len"] >= 2]
-    photos = Photos(a.sparse, X)
+    good_pt = pts["track_len"] >= 2
+    only = None
+    if a.rooms:
+        # One room: its photos, and the points nearest it in plan.
+        rz = np.load(a.rooms)
+        rm, rlo, rE, rc = rz["room"], rz["origin"], rz["axes"], float(rz["cell"])
+        rH = float(rz["ceiling"]) - float(rz["floor"])
+        dist, (ii, jj) = ndimage.distance_transform_edt(rm == 0, return_indices=True)
+        near = np.where(dist <= a.room_reach * rH / rc, rm[ii, jj], 0)
+        g = np.floor((pts["xyz"] @ rE.T - rlo)[:, :2] / rc).astype(int)
+        inb = ((g >= 0) & (g < rm.shape)).all(1)
+        g = np.clip(g, 0, np.array(rm.shape) - 1)
+        good_pt &= inb & (near[g[:, 0], g[:, 1]] == a.room)
+        only = np.flatnonzero(rz["cam_room"] == a.room)
+    X = pts["xyz"][good_pt]
+    photos = Photos(a.sparse, X, only=only)
     C = photos.C
     if a.up:
         up = np.array([float(v) for v in a.up.split(",")])
@@ -246,6 +284,48 @@ def main():
             if (s0 < 0) != (s1 < 0) and s0 != s1:
                 new.append(p0 + (p1 - p0) * (s0 / (s0 - s1)))
         poly2 = new
+    # The line under the ceiling may be a soffit's or duct's face in front of the
+    # wall: the wall goes back to the points at --mid, the face hangs (docstring).
+    wall_h = ceil_h - floor_h
+    hm = (h - floor_h) / wall_h
+    M2 = np.stack([X @ e1, X @ e2], 1)
+    mid = (hm >= a.mid[0]) & (hm <= a.mid[1])
+    upper = hm > 0.5
+    lines2, hangs = [], []
+    for i in range(len(poly2)):
+        p0, p1 = poly2[i], poly2[(i + 1) % len(poly2)]
+        L_ = np.linalg.norm(p1 - p0)
+        dv = (p1 - p0) / max(L_, 1e-12)
+        nv = np.array([dv[1], -dv[0]])
+        if (0.5 * (p0 + p1) - cam2) @ nv < 0:
+            nv = -nv
+        off = p0 @ nv
+        sd, td = M2 @ nv - off, (M2 - p0) @ dv
+        along = (td > 0.1 * L_) & (td < 0.9 * L_)
+        m = along & mid & (sd > -2 * tau) & (sd < a.back * wall_h)
+        shift = 0.0
+        if m.sum() >= 30 and L_ >= a.min_len / 4:
+            # Only back, and only where the wall's points stand behind the line, not on it.
+            bins = np.arange(-2 * tau, a.back * wall_h + tau, tau)
+            cnt_ = ndimage.uniform_filter1d(np.histogram(sd[m], bins)[0].astype(float), 3)
+            at = cnt_[2]   # the bin at the line
+            k_ = 4 + int(np.argmax(cnt_[4:]))
+            if cnt_[k_] >= a.behind * max(at, 1.0):
+                shift = 0.5 * (bins[k_] + bins[k_ + 1])
+        lines2.append((nv, off + shift))
+        face = along & upper & (np.abs(sd) <= 2 * tau)
+        if shift > a.hang * wall_h and face.sum() >= 20:
+            low = float(np.quantile(h[face], 0.05))
+            hangs.append((p0, p1, nv, dv, L_, low))
+    # The corners again, where neighbouring sides now meet.
+    new = []
+    for i in range(len(lines2)):
+        (na, oa), (nb, ob) = lines2[i - 1], lines2[i]
+        if abs(na @ nb) > np.cos(np.radians(10)):
+            new.append(poly2[i] + (ob - poly2[i] @ nb) * nb)
+        else:
+            new.append(np.linalg.solve(np.array([na, nb]), [oa, ob]))
+    poly2 = new
     poly = [(q, -1) for q in poly2]
     walls = []
     nv = len(poly)
@@ -265,7 +345,8 @@ def main():
         base = p0[0] * e1 + p0[1] * e2 + floor_h * up
         walls.append((n, u, base, 0.0, L_, 0))
     outline = np.array([p for p, _ in poly])
-    print(f"{len(Q)} points near the ceiling outside the cameras; {len(walls)} wall segments")
+    print(f"{len(Q)} points near the ceiling outside the cameras; {len(walls)} wall segments, "
+          f"{len(hangs)} hanging")
 
     print(f"{len(X)} points, spacing {spacing:.3g}, layer {tau:.3g}; up ({up[0]:+.2f}, "
           f"{up[1]:+.2f}, {up[2]:+.2f})")
@@ -282,6 +363,13 @@ def main():
         gi, gj = np.meshgrid(np.arange(t0, t1, cs), np.arange(0, ceil_h - floor_h, cs), indexing="ij")
         P = base + np.outer(gi.ravel() + cs / 2, u) + np.outer(gj.ravel() + cs / 2, up)
         recs.append(dict(name=f"wall {k}", n=n, u=u, v=up, P=P))
+    for k, (p0, p1, nv, dv, L_, low) in enumerate(hangs):
+        n, u = nv[0] * e1 + nv[1] * e2, dv[0] * e1 + dv[1] * e2
+        base = p0[0] * e1 + p0[1] * e2 + floor_h * up
+        gi, gj = np.meshgrid(np.arange(0, L_, cs), np.arange(low - floor_h, wall_h, cs), indexing="ij")
+        P = base + np.outer(gi.ravel() + cs / 2, u) + np.outer(gj.ravel() + cs / 2, up)
+        recs.append(dict(name=f"hang {k}", n=n, u=u, v=up, P=P))
+        print(f"  hang {k:<3} {L_:5.2f} wide, down to {low - floor_h:.2f} above the floor")
     room = MplPath(outline)
     for name, n, off, sel in planes:
         lo, hi = outline.min(0), outline.max(0)
@@ -307,23 +395,27 @@ def main():
     sc = np.sort(np.exp(sa[:, [Pi["scale_0"], Pi["scale_1"], Pi["scale_2"]]]), 1) / s
     rad = 2 * np.sqrt(sc[:, 1] * sc[:, 2])  # about 2 sigma across its face
     keep = alpha >= a.model_alpha
-    model = Photos(a.sparse, mu[keep], grid=a.model_grid, radii=rad[keep])
+    model = Photos(a.sparse, mu[keep], grid=a.model_grid, radii=rad[keep], only=only)
     gap_open = a.open_gap * np.median(np.linalg.norm(outline - cam2, axis=1))
     # Openings, proven by sightlines: where a photo's ray to a tie point it matched,
     # well beyond a wall, crosses that wall. Dense rectangles of crossings are
     # openings; one reaching near the floor is a door and goes down to it.
     imgs = list(read_images(Path(a.sparse) / "images.bin").values())
+    if only is not None:
+        imgs = [imgs[i] for i in only]
     index = {int(pid): k for k, pid in enumerate(pts["ids"])}
     ci, pk = [], []
     for j, im in enumerate(imgs):
         for pid in im["p3D"]:
             k = index.get(int(pid))
-            if k is not None:
+            if k is not None and pts["track_len"][k] >= 2:
                 ci.append(j)
                 pk.append(k)
     OA, OB = C[np.array(ci)], pts["xyz"][np.array(pk)]
+    OC = pts["rgb"][np.array(pk)].astype(float)
+    front = cKDTree(X)
+    Xc = pts["rgb"][good_pt].astype(float)
     room_r = np.median(np.linalg.norm(outline - cam2, axis=1))
-    wall_h = ceil_h - floor_h
     found = []
 
     def openings(r, P):
@@ -334,6 +426,14 @@ def main():
         off = float((P @ n).mean())
         sa, sb = OA @ n - off, OB @ n - off
         cr = (sa < 0) & (sb > a.beyond_min * room_r)
+        # A point beyond that mirrors one of the room's own, colour and all, is a
+        # reflection in glass, not a view through.
+        k_ = np.flatnonzero(cr)
+        dm, im_ = front.query(OB[k_] - 2 * sb[k_, None] * n)
+        refl = (dm <= a.mirror * spacing) & \
+            (np.abs(OC[k_] - Xc[im_]).max(1) <= a.mirror_color)
+        cr[k_[refl]] = False
+        r["reflected"] = int(refl.sum())
         t = sa[cr] / (sa[cr] - sb[cr])
         Q = OA[cr] + t[:, None] * (OB[cr] - OA[cr])
         ps, ph = P @ u, P @ up
@@ -387,7 +487,8 @@ def main():
         r["st"] = st
         print(f"  {r['name']:8} {len(P):6d} cells: wall {r['ok'].mean():5.1%}, open "
               f"{r['open'].mean():5.1%}, hole {r['hole'].mean():5.1%}, only blocked "
-              f"{(~r['ok'] & ~r['open'] & ~r['hole']).mean():5.1%}")
+              f"{(~r['ok'] & ~r['open'] & ~r['hole']).mean():5.1%}"
+              + (f"; {r['reflected']} reflections" if r.get("reflected") else ""))
 
     for nm, kind, w, h0, h1, k in found:
         print(f"  opening on {nm}: {kind}, {w:.2f} wide, {h0:.2f} to {h1:.2f} above the floor, "
@@ -423,7 +524,9 @@ def main():
 
     def write(path, body):
         lines = [f"element vertex {len(body)}\n" if l.startswith("element vertex") else l
-                 for l in head.splitlines(keepends=True)]
+                 for l in head.splitlines(keepends=True) if not l.startswith("comment spirula_up")]
+        upt = Rt @ up   # the viewer levels by it
+        lines.insert(2, "comment spirula_up %.6f %.6f %.6f\n" % tuple(upt / np.linalg.norm(upt)))
         open(path, "wb").write("".join(lines).encode("latin-1") + body.astype("<f4").tobytes())
 
     out.mkdir(parents=True, exist_ok=True)

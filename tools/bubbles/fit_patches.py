@@ -37,10 +37,12 @@ from colmap_io import qvec2rotmat, read_cameras, read_images, read_points3D  # n
 
 
 class Photos:
-    def __init__(self, sparse, occluders, grid=96, tol=0.05, radii=None, max_cells=8):
+    def __init__(self, sparse, occluders, grid=96, tol=0.05, radii=None, max_cells=8, only=None):
         sparse = Path(sparse)
         cams = read_cameras(sparse / "cameras.bin")
         imgs = list(read_images(sparse / "images.bin", with_points=False).values())
+        if only is not None:
+            imgs = [imgs[i] for i in only]
         self.R = np.array([qvec2rotmat(i["qvec"]) for i in imgs])
         self.t = np.array([i["tvec"] for i in imgs])
         self.C = -np.einsum("kji,kj->ki", self.R, self.t)

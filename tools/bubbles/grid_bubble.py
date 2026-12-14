@@ -7,7 +7,9 @@ RATED_NPZ holds viewpoints rated good or bad (support_bubbles.py --cache).
 On a grid aligned with BUBBLES_PLY's up (--cells along its longest side),
 their share of good ones, smoothed over --sigma spacings, is the field; the
 volume is where it reaches --keep, opened and closed by --smooth spacings,
-the parts holding cameras kept. At each level the cameras stand on, pieces
+the parts holding cameras kept, with --around spacings about each camera.
+With --walls (walls.py), walls and solid cells stay outside and no path
+crosses them. At each level the cameras stand on, pieces
 holding cameras are joined to the main one by the cheapest path near that
 height, bad cells costing --bad-cost; any pieces left are joined in 3D the
 same way; paths are --corridor spacings wide. OUT_DIR gets bubble_grid.npz
@@ -81,6 +83,9 @@ def main():
     ap.add_argument("--smooth", type=float, default=2.0, help="opening and closing, spacings")
     ap.add_argument("--bad-cost", type=float, default=10.0)
     ap.add_argument("--corridor", type=float, default=3.0, help="width of joining paths, spacings")
+    ap.add_argument("--walls", help="walls.py's .npz: walls and solid cells stay outside")
+    ap.add_argument("--around", type=float, default=0.0,
+                    help="keep this many spacings around each camera (0: none)")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -120,12 +125,30 @@ def main():
     field = np.where(hit_s > 0.2 * expect, gd_s / np.maximum(hit_s, 1e-12), 0)
     print(f"field from {len(P)} viewpoints, sigma {sigma:.3g}; {good.mean():.0%} good")
 
+    blocked = np.zeros(shape, bool)
+    if a.walls:
+        w = np.load(a.walls)
+        wc = float(w["cell"])
+        k = max(int(np.ceil(0.5 * cell / wc)), 1)   # no wall thinner than a cell here
+        wall = ndimage.binary_dilation(w["wall"], np.ones((2 * k + 1,) * 2))
+        g = ((centres @ E @ w["axes"].T - w["origin"]) / wc).astype(int)
+        ok = ((g >= 0) & (g < w["solid"].shape)).all(-1)
+        g = np.clip(g, 0, np.array(w["solid"].shape) - 1)
+        blocked = ok & (wall[g[..., 0], g[..., 1]] | w["solid"][g[..., 0], g[..., 1], g[..., 2]])
+        print(f"walls from {a.walls}: {blocked.mean():.1%} of cells blocked")
+    cam = np.clip(((C @ E.T - lo) / cell).astype(int), 0, np.array(shape) - 1)
+    blocked[tuple(cam.T)] = False   # a photo was taken from there
+    field[blocked] = 0
     inside = field >= a.keep
     rs = a.smooth * spacing / cell
     if rs >= 1:
         inside = ndimage.binary_closing(ndimage.binary_opening(inside, ball(rs)), ball(rs))
-    cam = np.clip(((C @ E.T - lo) / cell).astype(int), 0, np.array(shape) - 1)
-    cost = 1 + (a.bad_cost - 1) * (1 - field)
+    if a.around > 0:
+        near = np.zeros(shape, bool)
+        near[tuple(cam.T)] = True
+        inside |= ndimage.binary_dilation(near, ball(a.around * spacing / cell))
+    inside &= ~blocked
+    cost = np.where(blocked, 1e6, 1 + (a.bad_cost - 1) * (1 - field))
     wid = ball(max(0.5 * a.corridor * spacing / cell, 0.5))
 
     def camera_pieces(mask, slab=None):
@@ -157,9 +180,9 @@ def main():
             main = ks[int(np.argmax(counts))]
             other = [k for k in ks if k != main]
             path = grid_path(np.where(slab, cost, 1e6), lab == main, np.isin(lab, other))
-            if path is None:
+            if path is None or blocked[path].any():
                 break
-            inside |= ndimage.binary_dilation(path, wid) & slab
+            inside |= ndimage.binary_dilation(path, wid) & slab & ~blocked
             joined += 1
         print(f"level at {lo[2] + (h + 0.5) * cell:.2f} ({len(grp)} cameras): {joined} paths")
     while True:
@@ -169,10 +192,30 @@ def main():
         sizes = [(lab == k).sum() for k in ks]
         main = ks[int(np.argmax(sizes))]
         path = grid_path(cost, lab == main, np.isin(lab, [k for k in ks if k != main]))
-        if path is None:
+        if path is None or blocked[path].any():
             break
-        inside |= ndimage.binary_dilation(path, wid)
+        inside |= ndimage.binary_dilation(path, wid) & ~blocked
         print("joined two pieces in 3D")
+    inside &= ~blocked
+    # Necks narrower than a corridor, such as a doorway, widen to one.
+    wide = ndimage.binary_opening(inside, wid)
+    stay = np.where(inside, cost, 1e6)
+    widened = 0
+    for _ in range(50):
+        lab, ks = camera_pieces(wide)
+        if len(ks) <= 1:
+            break
+        sizes = [(lab == k).sum() for k in ks]
+        main = ks[int(np.argmax(sizes))]
+        path = grid_path(stay, lab == main, np.isin(lab, [k for k in ks if k != main]))
+        if path is None or not inside[path].all():
+            break
+        tube = ndimage.binary_dilation(path, wid) & ~blocked
+        inside |= tube
+        wide |= tube
+        widened += 1
+    if widened:
+        print(f"widened {widened} necks")
     lab, ks = camera_pieces(inside)
     inside = np.isin(lab, ks)
 
