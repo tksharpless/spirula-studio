@@ -326,6 +326,9 @@ public:
     void adopt_viewing_volume();
     std::vector<float> view_balls;
     std::vector<float> bg_class_balls;   // the same, unless bg_sweet_* differ
+    // Builds the dataset's bubble_grid.bin (data/GridBubble.h) beside it when
+    // there is none; one already there, built or by hand, is kept.
+    void build_bubble_grid();
     // The dataset's bubble_grid.bin (tools/bubbles/grid_bubble.py), training
     // frame, laid out for the engine.
     void adopt_bubble_grid();

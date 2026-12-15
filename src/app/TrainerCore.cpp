@@ -15,6 +15,7 @@
 #include "core/Tensor.h"
 #include "data/SceneTransform.h"
 #include "data/ViewingVolume.h"
+#include "data/GridBubble.h"
 #include "core/SplatVisitState.h"
 #include "app/EvalMetrics.h"
 #include "checkpoint/Adapt.h"
@@ -1094,6 +1095,21 @@ void TrainerSession::adopt_viewing_volume() {
                                                cfg.bg_sweet_margin), bg_class_balls);
 }
 
+// In the dataset's frame, from the parsed cameras and points, before any
+// rescale. A read-only dataset just goes without, and a partition's part,
+// holding only some of it, leaves it to a whole run.
+void TrainerSession::build_bubble_grid() {
+    if (!cfg.partition.empty()) return;
+    std::error_code ec;
+    fs::path dir = fs::path(cfg.data);
+    if (!fs::is_directory(dir, ec)) dir = dir.parent_path();
+    const fs::path path = dir / "bubble_grid.bin";
+    if (fs::is_regular_file(path, ec) || ds.points.num() == 0) return;
+    const double up[3] = {scene_up[0], scene_up[1], scene_up[2]};
+    dsparse::write_grid_bubble(path, dsparse::build_grid_bubble(dsparse::bubble_cameras(ds),
+                                                                dsparse::bubble_points(ds), up));
+}
+
 // A line of JSON (shape, origin, axes, cell, step), then a signed byte of
 // distance per cell, negative inside, in the dataset's frame: grid index a
 // is floor((axes[a] . x - origin[a]) / cell).
@@ -1699,6 +1715,7 @@ void TrainerSession::load_dataset() {
     // Taken before a fixed scale resets the levelling below.
     for (int k = 0; k < 3; k++) scene_up[k] = ds.normalized_rotation[6 + k];
     adopt_viewing_volume();
+    build_bubble_grid();
 
     // Scale both cloud and cameras before baking view matrices.
     if (cfg.relative_scale.has_value()) {
