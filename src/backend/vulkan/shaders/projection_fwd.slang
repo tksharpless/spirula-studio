@@ -33,7 +33,8 @@ const int kSbLobes = 0;
 // fp32 features_sh when kShValueBits == 0, else the q8/q16 codec path
 // (docs/notes/sh-quant-layout.md).
 [ForceInline]
-float3 eval_splat_color(float3 mean, float3x3 R, float3 t, float3 dc,
+float3 eval_splat_color(float3 mean, float4 quat, float3x3 R, float3 t,
+                        float3 dc,
                         float* features_sh, uint sh_stride, uint gid,
                         uint* sh_packed, float2* sh_bounds,
                         uint num_sh_buffer, gindex_t sh_bounds_stride,
@@ -47,13 +48,13 @@ float3 eval_splat_color(float3 mean, float3x3 R, float3 t, float3 dc,
     row.bounds_stride = a.bounds_stride;
     row.pair_pitch = a.pair_pitch;
     if (kShValueBits == 8)
-        return color_eval<8>(kShDegree, kSbLobes, int(sb_base), mean, R, t,
-                             dc, row);
+        return color_eval<8>(kShDegree, kSbLobes, int(sb_base), mean, quat,
+                             R, t, dc, row);
     if (kShValueBits == 16)
-        return color_eval<16>(kShDegree, kSbLobes, int(sb_base), mean, R, t,
-                              dc, row);
-    return color_eval<0>(kShDegree, kSbLobes, int(sb_base), mean, R, t, dc,
-                         row);
+        return color_eval<16>(kShDegree, kSbLobes, int(sb_base), mean, quat,
+                              R, t, dc, row);
+    return color_eval<0>(kShDegree, kSbLobes, int(sb_base), mean, quat, R,
+                         t, dc, row);
 }
 
 struct ProjectionFwdParams {
@@ -133,7 +134,7 @@ void run_projection<let cam: CameraModelType, D : ICameraDistortion>(
     // SH -> rgb, gated exactly like _Base3DGS::project.
     float3 rgb = float3(0.0f);
     if (aabb.z > aabb.x && aabb.w > aabb.y)
-        rgb = eval_splat_color(mean, R, t, dc, p.features_sh, p.sh_stride,
+        rgb = eval_splat_color(mean, quat, R, t, dc, p.features_sh, p.sh_stride,
                                gid, p.sh_packed, p.sh_bounds,
                                p.num_sh_buffer, i64mem_get(p.sh_bounds_stride),
                                p.sb_base);
@@ -245,7 +246,7 @@ void run_projection_3dgut<let cam: CameraModelType, D : ICameraDistortion,
 
     float3 rgb = float3(0.0f);
     if (aabb.z > aabb.x && aabb.w > aabb.y)
-        rgb = eval_splat_color(mean, R, t, dc, p.features_sh, p.sh_stride,
+        rgb = eval_splat_color(mean, quat, R, t, dc, p.features_sh, p.sh_stride,
                                gid, p.sh_packed, p.sh_bounds,
                                p.num_sh_buffer, i64mem_get(p.sh_bounds_stride),
                                p.sb_base);
@@ -479,7 +480,7 @@ void run_packed_fwd<let cam: CameraModelType, D : ICameraDistortion,
 
     float3 rgb = float3(0.0f);
     if (aabb.z > aabb.x && aabb.w > aabb.y)
-        rgb = eval_splat_color(mean, R, t, dc, p.features_sh, p.sh_stride,
+        rgb = eval_splat_color(mean, quat, R, t, dc, p.features_sh, p.sh_stride,
                                gid, p.sh_packed, p.sh_bounds,
                                p.num_sh_buffer, i64mem_get(p.sh_bounds_stride),
                                p.sb_base);

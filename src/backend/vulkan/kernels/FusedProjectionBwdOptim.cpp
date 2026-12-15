@@ -51,9 +51,10 @@ struct FpboParams {
     int32_t bg_count;
     float bg_weight, bg_cx, bg_cy, bg_cz, bg_lo, bg_hi, bg_near, bg_fp_ref;
     float bubble_weight, bubble_margin;
+    float sb_reg_weight, sb_beta_min;
     uint32_t _pad0;
 };
-static_assert(sizeof(FpboParams) == 56 * 8 + 24 * 4 + 30 * 4,
+static_assert(sizeof(FpboParams) == 56 * 8 + 24 * 4 + 32 * 4,
               "params layout must match the slang struct");
 
 using vkk::or_fallback;
@@ -227,6 +228,8 @@ void launch_fpbo_vk(
     p.bubble_grid = or_fallback((uint64_t)visit.bubble_grid);
     p.bubble_weight = visit.bubble_grid ? visit.bubble_weight : 0.0f;
     p.bubble_margin = visit.bubble_margin;
+    p.sb_reg_weight = visit.sb_reg_weight;
+    p.sb_beta_min = visit.sb_beta_min;
     p.depth_states = vkk::or_fallback(depth.states);
     p.depth_information = vkk::or_fallback(depth.information);
     p.depth_centers = vkk::or_fallback(depth.centers);

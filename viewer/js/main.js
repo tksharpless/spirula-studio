@@ -491,7 +491,7 @@ async function plyViewHints(file, yUp) {
   let head;
   try {
     head = file.urlStream ? await urlHead(file.urlStream) : await file.slice(0, 1 << 16).text();
-  } catch { return { up: null }; }
+  } catch { return { up: null, sbLocal: false }; }
   const end = head.indexOf('end_header');
   if (end >= 0) head = head.slice(0, end);
   // Recorded before the SuperSplat Y-up turn, which this viewer keeps.
@@ -501,7 +501,7 @@ async function plyViewHints(file, yUp) {
   let up = nums('spirula_up', 3)[0] || null;
   const n = up ? Math.hypot(up[0], up[1], up[2]) : 0;
   up = n > 1e-6 ? stored(up.map(x => x / n)) : null;
-  return { up };
+  return { up, sbLocal: /^comment spirula_sb_frame splat\s*$/m.test(head) };
 }
 // Fit the camera to the current model using a robust (median-based) center
 // and radius — trained splats and generated meshes often contain far-away
@@ -752,9 +752,11 @@ async function loadSingleModel(entries) {
     // drop one SH degree at a time and retry — a huge model renders with
     // reduced view-dependence instead of failing outright.
     let data = res.data;
+    data.sbLocal = hints.sbLocal;
     while (renderer.setSplat(data) === 'oom-sh') {
       const deg = data.shDegree - 1;
       data = reduceSh(deg);
+      data.sbLocal = hints.sbLocal;
       showToast(`Out of GPU memory — SH degree reduced to ${deg}`, false);
     }
     freeSplatSh();   // SH lives on the GPU now; drop the WASM copy (+ quats)

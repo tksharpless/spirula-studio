@@ -151,6 +151,8 @@ uniform int   uSbChunkLayers;
 uniform ivec2 uSbDim;
 uniform int   uSbLobes;
 uniform int   uSbShown;   // of those, the lobes drawn
+uniform int   uSbLocal;   // axes in the splat's frame (spirula_sb_frame splat)
+mat3 gSbFrame = mat3(1.0);  // the splat's rotation, set before evalColor
 uniform vec3  uCamPos;
 
 vec4 fetch1(sampler2DArray tex, int i) { return texelFetch(tex, texCoord(i, uDim), 0); }
@@ -228,6 +230,7 @@ vec3 evalColor(int idx, vec3 pw, float shScale) {
   // since an f16 axis can run past unit length and overshoot a sharp peak.
   if (uSbLobes > 0) {
     vec3 d = normalize(pw - uCamPos);
+    if (uSbLocal != 0) d = d * gSbFrame;   // into the splat's frame
     for (int l = 0; l < 8; l++) {
       if (l >= uSbShown) break;
       vec4 a = fetchSb(idx, 2*l);
@@ -406,6 +409,7 @@ void main() {
   vec4 scaleSh = fetch1(uScale, idx);   // xyz = world scale, w = SH quant scale
   vec3 scale = uLogScale ? exp(scaleSh.xyz) : scaleSh.xyz;
   mat3 Rq = quatToMat3(q);
+  gSbFrame = Rq;
 
 #if PRIM >= 2
   // ---- eval3d (3dgut, 2dgs): each fragment casts its pixel's ray, so the

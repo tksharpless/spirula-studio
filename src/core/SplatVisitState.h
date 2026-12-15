@@ -34,6 +34,9 @@ struct SplatVisitState {
     // null = off; bubble_margin in training units.
     const float* bubble_grid = nullptr;
     float     bubble_weight = 0.0f, bubble_margin = 0.0f;
+    // Lobes: L2 on activated amplitudes, per splat over N; floor on the
+    // sharpness cell (exponent 4 e^beta), -3e38 off.
+    float     sb_reg_weight = 0.0f, sb_beta_min = -3.0e38f;
 };
 
 // Grid Bubble: header nx, ny, nz, cell edge, a 3x3 matrix and offset to cell indices,

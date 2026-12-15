@@ -156,6 +156,7 @@ struct FpboParams {
     float bg_cx, bg_cy, bg_cz;
     float bg_lo, bg_hi, bg_near, bg_fp_ref;
     float bubble_weight, bubble_margin;
+    float sb_reg_weight, sb_beta_min;
     uint32_t _pad0;
 };
 
@@ -705,13 +706,15 @@ void fpbo(uint3 wg: SV_GroupID, uint tid: SV_GroupThreadID,
             for (int i = 0; i < 6; i++) {
                 const int k = 6 * l + i;
                 const float x = sh_v[sb_c0 + k];
-                const float v = g.v_sb[k / 3][k % 3];
+                const float v = g.v_sb[k / 3][k % 3] +
+                                sb_amp_reg_grad(i, x, p.sb_reg_weight);
                 float g1 =
                     kFpboBeta1 * sh_g1[sb_c0 + k] + (1.0f - kFpboBeta1) * v;
                 float g2 = kFpboBeta2 * sh_g2[sb_c0 + k] +
                            (1.0f - kFpboBeta2) * v * v;
-                sh_v[sb_c0 + k] =
-                    x - lr_sb * g1 / (sqrt(max(g2 * ibc2, 0.0f)) + kFpboEps);
+                sh_v[sb_c0 + k] = sb_floor(i,
+                    x - lr_sb * g1 / (sqrt(max(g2 * ibc2, 0.0f)) + kFpboEps),
+                    p.sb_beta_min);
                 sh_g1[sb_c0 + k] = g1;
                 sh_g2[sb_c0 + k] = g2;
             }
@@ -823,11 +826,12 @@ void fpbo(uint3 wg: SV_GroupID, uint tid: SV_GroupThreadID,
                         qadam_decode_g1g2<8>(p.sh_packed, cell, quant_bounds);
                     const float x = qtensor_decode_v<16>(
                         p.sh_value_packed, cell, sh_value_old_mm);
-                    const float v = g.v_sb[k / 3][k % 3];
+                    const float v = g.v_sb[k / 3][k % 3] +
+                                    sb_amp_reg_grad(i, x, p.sb_reg_weight);
                     float g1 = kFpboBeta1 * ab.x + (1.0f - kFpboBeta1) * v;
                     float g2 = kFpboBeta2 * ab.y + (1.0f - kFpboBeta2) * v * v;
-                    const float x_new = x - lr_sb * g1 /
-                        (sqrt(max(g2 * ibc2, 0.0f)) + kFpboEps);
+                    const float x_new = sb_floor(i, x - lr_sb * g1 /
+                        (sqrt(max(g2 * ibc2, 0.0f)) + kFpboEps), p.sb_beta_min);
                     float2 us = qadam_g1g2_to_us(g1, g2);
                     u_sb_vals[k / 3][k % 3] = us.x;
                     s_sb_vals[k / 3][k % 3] = us.y;

@@ -125,6 +125,8 @@ struct OptimConfig {
     float quat_norm_reg_weight         = 0.0f;
     float dc_reg_weight                = 0.0f;
     float sh_reg_weight                = 0.0f;
+    float sb_reg_weight                = 0.0f;  // on lobe amplitudes
+    float sb_min_exponent              = 0.0f;  // lobe cos power floor; 0 off
     // Opacity penalty past the cameras: 0 up to far_opacity_near, full at
     // far_opacity_far, both in multiples of the cameras' spread.
     float far_opacity_reg_weight       = 0.0f;

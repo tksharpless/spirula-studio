@@ -281,7 +281,7 @@ export class Renderer {
 
     this.model = {
       type:'splat', count:N, shDegree:data.shDegree, shRest:data.shRest,
-      sbLobes:data.sbLobes|0, yUp:!!data.yUp,
+      sbLobes:data.sbLobes|0, sbLocal:!!data.sbLocal, yUp:!!data.yUp,
       posT, rotT, scaleT, colT, shT, shChunkLayers, lay, shLay,
       sbT, sbChunkLayers, sbLay, indexBuf, vao,
     };
@@ -772,6 +772,7 @@ export class Renderer {
     const sh = m.shT || [];
     for (let c = 0; c < 4; c++) bind(u['uSh'+c], sh[c] || sh[0] || m.colT, 4+c);
     gl.uniform1i(u.uSbLobes, m.sbLobes);
+    gl.uniform1i(u.uSbLocal, m.sbLocal ? 1 : 0);
     gl.uniform1i(u.uSbShown, opts.sbLobes != null ? Math.min(opts.sbLobes, m.sbLobes) : m.sbLobes);
     gl.uniform2i(u.uSbDim, m.sbLay.W, m.sbLay.H);
     gl.uniform1i(u.uSbChunkLayers, Math.max(m.sbChunkLayers || 1, 1));

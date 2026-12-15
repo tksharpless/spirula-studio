@@ -1,6 +1,7 @@
 #include "checkpoint/SplatPly.h"
 #include "checkpoint/SplatTransform.h"
 #include "checkpoint/SplatYUp.h"
+#include "core/SphericalBeta.h"
 #include "checkpoint/Resume.h"
 #include "app/TrainerCore.h"
 #include <fstream>
