@@ -3169,21 +3169,25 @@ ViewerRenderConfig TrainerSession::make_viewer_config() const {
     vc.train_frame_scale = ds.train_frame_scale;
     vc.train_to_normalized = ds.train_to_normalized;
     {
-        const auto& T = ds.train_to_normalized;
-        float u[3], n = 0.0f;
+        // train_to_normalized maps the viewer's frame to training's, so the
+        // up and the balls (training frame, times relative_scale) take its inverse.
+        double A[16];
+        dsparse::train_to_normalized_inverse(ds, A);
+        double u[3], n = 0.0;
         for (int r = 0; r < 3; r++) {
-            u[r] = T[r*4] * scene_up[0] + T[r*4+1] * scene_up[1] + T[r*4+2] * scene_up[2];
+            u[r] = A[r*4] * scene_up[0] + A[r*4+1] * scene_up[1] + A[r*4+2] * scene_up[2];
             n += u[r] * u[r];
         }
         n = std::sqrt(n);
-        if (n > 1e-12f)
-            for (int r = 0; r < 3; r++) vc.up[r] = u[r] / n;
-        const float s = std::sqrt(T[0] * T[0] + T[4] * T[4] + T[8] * T[8]);
+        if (n > 1e-12)
+            for (int r = 0; r < 3; r++) vc.up[r] = (float)(u[r] / n);
+        const double rs = cfg.relative_scale.value_or(1.0f);
+        const double s = std::sqrt(A[0] * A[0] + A[4] * A[4] + A[8] * A[8]) / rs;
         for (size_t i = 0; i + 3 < view_balls.size(); i += 4) {
-            const float* b = &view_balls[i];
+            const double b[3] = {view_balls[i] / rs, view_balls[i + 1] / rs, view_balls[i + 2] / rs};
             for (int r = 0; r < 3; r++)
-                vc.view_balls.push_back(T[r*4] * b[0] + T[r*4+1] * b[1] + T[r*4+2] * b[2] + T[r*4+3]);
-            vc.view_balls.push_back(s * b[3]);
+                vc.view_balls.push_back((float)(A[r*4] * b[0] + A[r*4+1] * b[1] + A[r*4+2] * b[2] + A[r*4+3]));
+            vc.view_balls.push_back((float)(s * view_balls[i + 3]));
         }
     }
     vc.base_camera_size = viewer_base_camera_size;
