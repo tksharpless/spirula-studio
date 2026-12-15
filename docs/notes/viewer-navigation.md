@@ -83,9 +83,9 @@ its distance. Turning by mouse (or the app's navigation ball) scales with the
 square root of the speed; moving scales with the speed. A middle-button drag
 turns and a right-button or Shift drag pans everywhere.
 
-## Staying in the viewing volume
+## Staying in the view volume
 
-The viewing volume is where the photos were taken from, grown to where the
+The view volume is where the photos were taken from, grown to where the
 model still looks right: the cameras' hull scaled 1.25 times about their
 centroid, plus a tenth of the typical point-to-camera distance, covered by at
 most 64 balls (`build_viewing_volume`, `data/ViewingVolume.h`). Training
@@ -96,7 +96,7 @@ the up to one without); `run.json` names it under `bubbles`. Each saved .ply rec
 the balls too, as `comment spirula_view_ball x y z r` in the frame the file
 reads back in, and the editor's moves and exports carry them.
 
-A splat model with a volume gets a **stay in viewing volume** checkbox, off by
+A splat model with a volume gets a **stay in view volume** checkbox, off by
 default, in all three viewers: the app (under Navigation; the header's balls,
 else the run's `bubbles.ply`) and the training web viewer (from `/scene`).
 Point clouds, meshes, dataset previews and the training viewport never offer
@@ -112,7 +112,7 @@ that leaves it is pushed down the distance's gradient onto the boundary, so
 it slides along it; its centre is the mean of the inside cells. It ignores
 `comment spirula_view_ball`.
 
-With a volume, each viewer's Center menu gains **viewing volume center**, the
+With a volume, each viewer's Center menu gains **view volume center**, the
 volume-weighted mean of the balls, and picks it; a view still at home is
 framed about it.
 

@@ -1,5 +1,5 @@
 #pragma once
-// The grid Bubble: a viewing volume as a signed-distance grid, built from any
+// The grid Bubble: a view volume as a signed-distance grid, built from any
 // calibrated cameras and point set (tools/bubbles/grid_bubble.py is the
 // research version). Viewpoints are rated by how well the photos support views
 // from them; cells sightlines end in are solid and stay outside; the volume is

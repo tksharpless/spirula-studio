@@ -1046,7 +1046,7 @@ void save_scene_transform_json(const ParsedDataset& ds, const TrainConfig& c,
     std::fclose(f);
 }
 
-// The viewing volume belongs to the dataset, so it is kept beside it, in its
+// The view volume belongs to the dataset, so it is kept beside it, in its
 // frame, and reused (a read-only dataset just goes without). Built from the
 // parsed cameras and SfM points, before any rescale.
 void TrainerSession::adopt_viewing_volume() {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure how well the photos support views from inside the viewing volume.
+"""Measure how well the photos support views from inside the view volume.
 
     python tools/bubbles/view_support.py SPARSE_DIR BUBBLES_PLY
 

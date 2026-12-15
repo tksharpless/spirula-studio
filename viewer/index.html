@@ -199,7 +199,7 @@
           <option value="file" disabled>As recorded</option>
         </select>
         <div class="label" id="stay-inside-row" style="display:none" title="Keep the eye where the photos were taken from, where the model looks right">
-          <span>Stay in viewing volume</span>
+          <span>Stay in view volume</span>
           <label class="toggle"><input autocomplete="off" type="checkbox" id="stay-inside"><span class="track"></span></label>
         </div>
       </div>
@@ -212,17 +212,13 @@
           <option value="3">Camera focus</option>
           <option value="4">Point cloud mean</option>
           <option value="5">Camera position mean</option>
-          <option value="6" disabled>Viewing volume center</option>
+          <option value="6" disabled>View volume center</option>
         </select>
       </div>
       <div class="row" id="show-volume-row" style="display:none">
-        <div class="label"><span>Show Viewing Volume</span></div>
-        <select autocomplete="off" id="volume-style" title="Draw the viewing volume's surface, coloured by height">
-          <option value="off" selected>Off</option>
-          <option value="contours">Contours</option>
-          <option value="mesh">Mesh</option>
-          <option value="tinted">Tinted surface</option>
-        </select>
+        <div class="label" title="Off, mesh or tinted surface, coloured by height"><span>Show View Volume</span>
+          <input autocomplete="off" type="range" id="volume-style" style="width:56px; flex:none" min="0" max="2" step="1" value="0">
+        </div>
       </div>
       <div class="row">
         <div class="label"><span>Show Axes / Grid</span>

@@ -3860,7 +3860,7 @@ SS_MSG(viewport_center,
     TR("merkez"));
 
 SS_MSG(viewport_center_volume,
-    EN("viewing volume center"),       JA("撮影範囲の中心"),
+    EN("view volume center"),       JA("撮影範囲の中心"),
     ZH_HANS("拍摄范围中心"),            ZH_HANT("拍攝範圍中心"),
     KO("촬영 범위 중심"),               DE("Mitte des Aufnahmebereichs"),
     FR("centre du volume de prise de vue"),
@@ -4078,7 +4078,7 @@ SS_MSG(viewport_nav_help,
     TR("Gezinme web görüntüleyicisindeki gibidir.\n- {0} / {1}: sol tuş döndürür, sağ/orta/Shift kaydırır, tekerlek yakınlaştırır ({1}: E/Q yalpa).\n- {2} / {3}: sol tuş bakar, WASD/oklar hareket eder, E/Q yukarı/aşağı ({3}: yalpa).\n- Oyun kolu: sol çubuk hareket, sağ çubuk bakış, tetikler yükseklik/yalpa."));
 
 SS_MSG(viewport_stay_inside,
-    EN("stay in viewing volume"),     JA("撮影範囲内に留まる"),
+    EN("stay in view volume"),     JA("撮影範囲内に留まる"),
     ZH_HANS("留在拍摄范围内"),          ZH_HANT("留在拍攝範圍內"),
     KO("촬영 범위 안에 머물기"),         DE("im Aufnahmebereich bleiben"),
     FR("rester dans le volume de prise de vue"),

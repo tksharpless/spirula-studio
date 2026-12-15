@@ -84,8 +84,8 @@ plain C++17 with no CUDA dependency (see `csrc/CameraModel.h`).
   gamepad — matched to the app and the training viewer;
   `docs/notes/viewer-navigation.md`), an Up menu of +Z, +Y or the up a Spirula
   .ply records (picked when it has one; switching keeps the current view), a
-  **stay in viewing volume** switch for a .ply that records its dataset's
-  viewing volume, and camera models **perspective / orthographic / fisheye
+  **stay in view volume** switch for a .ply that records its dataset's
+  view volume, and camera models **perspective / orthographic / fisheye
   (equidistant) / fisheye (equisolid) / equirectangular 360°** — all with
   analytic Jacobians / sigma-point projection; mesh triangles crossing a
   projection discontinuity (the equirect seam, the fisheye backward point) are

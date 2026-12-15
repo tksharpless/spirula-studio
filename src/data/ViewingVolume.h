@@ -1,6 +1,6 @@
 #pragma once
 
-// The dataset's viewing volume: the union of the balls in its bubbles.ply,
+// The dataset's view volume: the union of the balls in its bubbles.ply,
 // dataset frame, which training writes once (build_viewing_volume) and
 // tools/bubbles/build_bubbles.py can build alike. The viewers can keep their
 // eye inside it; docs/notes/viewer-navigation.md.

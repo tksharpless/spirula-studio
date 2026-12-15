@@ -594,7 +594,7 @@ void engine_copy_accum_buffer(TorchTensorView dst);
 void engine_set_view_stats(bool enabled);
 void engine_read_view_stats(std::vector<float>& cam_sum, std::vector<uint32_t>& cam_cnt);
 
-// bg_class_reg's viewing volume: x, y, z, radius per ball, training frame.
+// bg_class_reg's view volume: x, y, z, radius per ball, training frame.
 void engine_set_bg_bubbles(const std::vector<float>& balls);
 // bubble_reg's grid Bubble, laid out as core/SplatVisitState.h says; empty = none.
 void engine_set_bubble_grid(const std::vector<float>& grid);

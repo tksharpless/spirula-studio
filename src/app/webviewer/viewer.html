@@ -453,7 +453,7 @@
         <div class="ctrl-label"><span>Center</span></div>
         <select id="center-mode" autocomplete="off" title="What the view orbits about and Reset Camera frames. Moves the view, never the model."></select>
       </div>
-      <div class="ctrl-label" id="stay-inside-row" style="display:none" title="Keep the eye where the photos were taken from, where the model looks right."><label for="stay-inside"><span>Stay in Viewing Volume</span></label><label class="toggle"><input type="checkbox" id="stay-inside" autocomplete="off" /></label></div>
+      <div class="ctrl-label" id="stay-inside-row" style="display:none" title="Keep the eye where the photos were taken from, where the model looks right."><label for="stay-inside"><span>Stay in View Volume</span></label><label class="toggle"><input type="checkbox" id="stay-inside" autocomplete="off" /></label></div>
       <button class="btn" id="btn-reset-pose">Reset Camera</button>
     </div>
 
@@ -671,7 +671,7 @@ const cam = {
 };
 
 // ═══════════════════════════════════════════════════════
-// Viewing volume: the dataset's bubbles, from /scene. While "stay inside" is
+// View volume: the dataset's bubbles, from /scene. While "stay inside" is
 // on, an eye that leaves their union goes to its nearest point; a step keeps
 // to the ball it left. The app's data/ViewingVolume.h, ported.
 // ═══════════════════════════════════════════════════════
@@ -1016,7 +1016,7 @@ const CENTER_LABELS = {
   "camera-focus": "Camera focus",
   "point-mean": "Point cloud mean",
   "camera-mean": "Camera position mean",
-  "volume": "Viewing volume center",
+  "volume": "View volume center",
 };
 
 async function fetchScene() {
@@ -1040,7 +1040,7 @@ async function fetchScene() {
     $("nav-mode").value = Nav.mode;
     showHint(hintFor(Nav.mode));
     Scene.mode = Scene.hasCameras && j.orbit_navigation && j.focus_pivot ? 3 : 2;
-    // The viewing volume's centre (volume-weighted mean of the balls) follows
+    // The view volume's centre (volume-weighted mean of the balls) follows
     // the dataset's, and is the default where there is one.
     let w = 0;
     const c = [0, 0, 0];

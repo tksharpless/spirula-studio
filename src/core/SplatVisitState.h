@@ -24,7 +24,7 @@ struct SplatVisitState {
     const float4* far_clusters = nullptr;
     int32_t   far_count  = 0;
     float     far_weight = 0.0f, far_near = 0.0f, far_far = 1.0f;
-    // Background class: bubbles (centre, radius) filling the viewing volume,
+    // Background class: bubbles (centre, radius) filling the view volume,
     // null = off. bg_near is the parallax (rad) from which a splat counts as near.
     const float4* bg_bubbles = nullptr;
     int32_t   bg_count  = 0;

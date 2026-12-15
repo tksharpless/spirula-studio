@@ -131,7 +131,7 @@ min(|x - c| - r) never overstates the distance. They ride in
 
 Distance alone thins the wrong splats outdoors: small sharp distant ones
 (branches) fade first, while large haze earns its keep. `bg_class_reg`
-measures what a background can stand in for instead. The viewing volume is
+measures what a background can stand in for instead. The view volume is
 the camera hull scaled by `bg_sweet_scale` about the centroid, plus
 `bg_sweet_margin` times the 60th-percentile distance from a splat to its
 nearest camera, covered by up to 64 balls: the dataset's `bubbles.ply`

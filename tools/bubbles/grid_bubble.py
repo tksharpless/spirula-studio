@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A viewing volume as a grid, not balls: one smooth, connected piece.
+"""A view volume as a grid, not balls: one smooth, connected piece.
 
     python tools/bubbles/grid_bubble.py SPARSE_DIR BUBBLES_PLY RATED_NPZ OUT_DIR [--run RUN_DIR]
 

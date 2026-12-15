@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Walls for the viewing volume, carved from the photos' sightlines.
+"""Walls for the view volume, carved from the photos' sightlines.
 
     python tools/bubbles/walls.py SPARSE_DIR BUBBLES_PLY OUT.npz
 

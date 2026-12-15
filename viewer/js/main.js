@@ -98,7 +98,7 @@ async function boot() {
     if (bgUrl) await fetchBackground(bgUrl, bgFrame, 'user', false);
     else if (url && model) await fetchBackground(url.slice(0, url.lastIndexOf('/') + 1) + MODEL_SKY, null, 'model', true);
   } catch (e) { showToast('Background image: ' + e.message); }
-  // &bubbles=<url>: the dataset's viewing volume (bubble_grid.bin), placed by the run's
+  // &bubbles=<url>: the dataset's view volume (bubble_grid.bin), placed by the run's
   // scene_transform.json beside the model.
   const bubblesUrl = params.get('bubbles');
   if (bubblesUrl && model?.type === 'splat') {
@@ -109,7 +109,7 @@ async function boot() {
       const b = await fetch(bubblesUrl, { cache: 'no-cache' });
       if (!b.ok) throw new Error(`${b.status} ${bubblesUrl}`);
       await attachGrid(new File([await b.blob()], GRID));
-    } catch (e) { showToast('Viewing volume: ' + e.message); }
+    } catch (e) { showToast('View volume: ' + e.message); }
   }
 }
 
@@ -227,7 +227,7 @@ function upTransform() {
   if (opts.upAxis === 'file' && opts.fileUp) return levelTo(opts.fileUp);
   return opts.upAxis === 'y' ? [1,0,0, 0,0,1, 0,-1,0] : [1,0,0, 0,1,0, 0,0,1];
 }
-// The dataset's viewing volume, a grid of signed distance to its boundary
+// The dataset's view volume, a grid of signed distance to its boundary
 // (bubble_grid.bin, written by tools/bubbles/grid_bubble.py): a line of JSON,
 // then one signed byte per cell in steps of `step`, negative inside, in the
 // dataset's frame. While "stay inside" is on, in first person and free fly, an
@@ -285,53 +285,6 @@ function setNavMode(mode) {
   if ($('nav-mode')) $('nav-mode').value = mode;
   syncVolumeRows();
   dirty = true;
-}
-// The viewing volume's surface as a cage: its zero contour on slices of the
-// grid every few cells along each axis, as segments in the model's stored
-// frame, coloured by height. Each segment lies in one cell, for marking later.
-function volumeCage(G) {
-  const n = G.shape, every = Math.max(1, Math.ceil(Math.max(...n) / 48));
-  const at = (g) => G.data[(g[0] * n[1] + g[1]) * n[2] + g[2]];
-  const pos = [], col = [], dlt = [];
-  const world = (g) => {
-    const q = [0, 1, 2].map(a => G.origin[a] + (g[a] + 0.5) * G.cell);
-    return toStored([0, 1, 2].map(k => G.axes[0][k] * q[0] + G.axes[1][k] * q[1] + G.axes[2][k] * q[2]));
-  };
-  const push = (ga, gb) => {
-    const a = world(ga), b = world(gb);
-    const t = (ga[2] + gb[2]) / 2 / Math.max(n[2] - 1, 1);
-    const c = [77 + 178 * t, 230 - 128 * t, 255 - 178 * t].map(Math.round);
-    const d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-    pos.push(...a, ...b); col.push(...c, ...c); dlt.push(...d, -d[0], -d[1], -d[2]);
-  };
-  const g = [0, 0, 0], corner = [[0, 0], [1, 0], [1, 1], [0, 1]], d = [0, 0, 0, 0];
-  for (let ax = 0; ax < 3; ax++) {
-    const u = (ax + 1) % 3, w = (ax + 2) % 3;
-    for (let s = 0; s < n[ax]; s += every) {
-      g[ax] = s;
-      for (let a = 0; a + 1 < n[u]; a++)
-        for (let b = 0; b + 1 < n[w]; b++) {
-          let neg = 0;
-          for (let c = 0; c < 4; c++) {
-            g[u] = a + corner[c][0]; g[w] = b + corner[c][1];
-            d[c] = at(g); neg += d[c] < 0;
-          }
-          if (neg === 0 || neg === 4) continue;
-          const pts = [];
-          for (let e = 0; e < 4; e++) {
-            const d0 = d[e], d1 = d[(e + 1) % 4];
-            if ((d0 < 0) === (d1 < 0)) continue;
-            const t = d0 / (d0 - d1), c0 = corner[e], c1 = corner[(e + 1) % 4];
-            const p = [0, 0, 0];
-            p[ax] = s; p[u] = a + c0[0] + (c1[0] - c0[0]) * t; p[w] = b + c0[1] + (c1[1] - c0[1]) * t;
-            pts.push(p);
-          }
-          push(pts[0], pts[1]);
-          if (pts.length === 4) push(pts[2], pts[3]);
-        }
-    }
-  }
-  return { pos: new Float32Array(pos), col: new Uint8Array(col), dlt: new Float32Array(dlt) };
 }
 // The surface as a polygon mesh (surface nets): a vertex in each cell the
 // boundary crosses, at the mean of its crossings, and a quad across each grid
@@ -415,7 +368,7 @@ function volumeSurface(G) {
 }
 function volumeShapes(G) {
   const s = volumeSurface(G);
-  return { contours: volumeCage(G), mesh: s?.edges, tinted: s?.tris };
+  return { mesh: s?.edges, tinted: s?.tris };
 }
 function setVolume(grid) {
   volume.grid = grid;
@@ -497,7 +450,7 @@ async function readTrainFromWorld(file) {
   } catch { return null; }
 }
 
-// A bubble_grid.bin dropped on a loaded splat model becomes its viewing volume.
+// A bubble_grid.bin dropped on a loaded splat model becomes its view volume.
 // Its up stands in for one the model does not record; either way the view is
 // framed again about the volume's centre.
 async function attachGrid(file) {
@@ -505,7 +458,7 @@ async function attachGrid(file) {
   if (up && !opts.fileUp) setRecordedUp(up);
   setVolume(grid);
   fitModel();
-  showToast(`Viewing volume: ${grid.shape.join(' x ')} grid${volume.trainFromWorld ? '' : ' (no scene_transform.json: dataset frame)'}`, false);
+  showToast(`View volume: ${grid.shape.join(' x ')} grid${volume.trainFromWorld ? '' : ' (no scene_transform.json: dataset frame)'}`, false);
 }
 
 // A model that records its up is shown that way up; one that does not falls
@@ -584,7 +537,7 @@ function setCenterMode(mode) {
   recenterAt(mat3.mulVec(upTransform(), [fs[0], fs[1], fs[2]]));
 }
 const CAMERA_CENTER_MODES = { 2: 1, 3: 4, 5: 4 };   // camera mode -> its point fallback
-const VOLUME_CENTER = 6;   // after the dataset's modes: the viewing volume's centre
+const VOLUME_CENTER = 6;   // after the dataset's modes: the view volume's centre
 // The WASM fit, with the volume's centre as a seventh centre.
 function splatFit(mode) {
   if (mode !== VOLUME_CENTER) return fitSphere(mode);
@@ -725,7 +678,7 @@ async function load(input) {
   $('toast').style.display = 'none';
   const entries = toEntries(input);
   try {
-    // A dataset's bubble_grid.bin alone is the loaded splat model's viewing volume.
+    // A dataset's bubble_grid.bin alone is the loaded splat model's view volume.
     if (entries.length && entries.every(e => isGrid(e.path))) {
       if (model?.type !== 'splat') throw new Error('load a splat model first, then drop its dataset\'s bubble_grid.bin');
       await attachGrid(await entries[0].getFile());
@@ -835,7 +788,7 @@ async function loadSingleModel(entries) {
   setStatus(model.type==='splat' ? 'Splat model loaded' : 'Mesh loaded', 'ok');
   await modelBackground(entries);
   if (bubbles && res.kind === 'splat') {
-    try { await attachGrid(await bubbles.getFile()); } catch (e) { showToast('Viewing volume: ' + e.message); }
+    try { await attachGrid(await bubbles.getFile()); } catch (e) { showToast('View volume: ' + e.message); }
   }
   dirty = true;
 }
@@ -1566,7 +1519,7 @@ function wireControls() {
   bind('fov','input', e => { camera.fov = +e.target.value*Math.PI/180; fovMemory[camera.model] = camera.fov; $('v-fov').textContent = e.target.value+'°'; dirty=true; });
   bind('up-axis','change', e => setUpAxis(e.target.value));
   bind('stay-inside','change', e => { volume.stay = e.target.checked; dirty = true; });
-  bind('volume-style','change', e => { opts.volumeStyle = e.target.value; dirty = true; });
+  bind('volume-style','input', e => { opts.volumeStyle = ['off', 'mesh', 'tinted'][+e.target.value]; dirty = true; });
   bind('center-mode','change', e => setCenterMode(e.target.value));
   bind('flat-shade','change', e => { opts.flatShade = e.target.checked; dirty=true; });
   bind('mesh-color','change', e => { opts.meshColor = e.target.checked; dirty=true; });

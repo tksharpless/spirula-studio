@@ -258,7 +258,7 @@ public:
     // (before ImGui/GLFW shutdown).
     void destroy_gl();
 
-    // ---- the viewing volume (ViewVolume.cpp) ----
+    // ---- the view volume (ViewVolume.cpp) ----
     // Its balls and model frame -> theirs. With balls, the options offer to
     // keep the eye inside; none hides that.
     void set_viewing_volume(std::vector<dsparse::ViewBall> balls,
@@ -334,7 +334,7 @@ private:
     // when there are no cameras.
     int effective_center_mode() const;
     int effective_center_mode_of(int mode) const;
-    // The centre menu's entry after the dataset's: the viewing volume's
+    // The centre menu's entry after the dataset's: the view volume's
     // centre (ViewVolume.cpp), the default once a volume arrives.
     static constexpr int kVolumeCenter = dsparse::kNumCenterModes;
     float _volume_center[3] = {0, 0, 0};   // model frame

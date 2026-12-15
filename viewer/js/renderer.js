@@ -456,7 +456,7 @@ export class Renderer {
     if (shape && this.model) this._drawVolume(shape, cam, viewR, camPos, U, cameraModel, w, h);
   }
 
-  // The viewing volume's drawings (main.js volumeShapes), each lines or
+  // The view volume's drawings (main.js volumeShapes), each lines or
   // triangles in the model's native frame with colours and aDelta; null drops them.
   setVolumeShapes(shapes) {
     for (const s of Object.values(this.volumeShapes || {})) {

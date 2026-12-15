@@ -1,4 +1,4 @@
-// Keeping a splat model's view inside its dataset's viewing volume
+// Keeping a splat model's view inside its dataset's view volume
 // (data/ViewingVolume.h): finding the volume, and the ViewportPanel members.
 
 #include "app/gui/ViewBookmarks.h"
