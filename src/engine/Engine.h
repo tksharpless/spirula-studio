@@ -601,6 +601,8 @@ int64_t engine_get_cur_num_splats();
 int64_t engine_get_max_num_splats();
 int engine_get_num_sh();   // float3 per features_sh row: SH bands, then lobes
 int engine_get_sb_lobes();
+// How many lobes the forward draws, < 0 all: a viewer sets it around a render.
+void engine_set_sb_shown(int lobes);
 
 // `out_rgb_raw` is the pre-color-space-conversion render (linear / wide-gamut)
 // stashed by the color-space forward hook. Null OK; when the engine has no

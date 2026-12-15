@@ -7015,6 +7015,47 @@ SS_MSG(viewport_sh_degree_help,
     TR("Kaç küresel harmonik bandının kullanılacağı. 0 düz taban rengidir; "
        "üst bantlar modelin öğrendiği, bakış açısına bağlı parlaklığı ekler."));
 
+SS_MSG(viewport_sb_lobes,
+    EN("Lobes"),
+    JA("ローブ"),
+    ZH_HANS("波瓣"),
+    ZH_HANT("波瓣"),
+    KO("로브"),
+    DE("Keulen"),
+    FR("Lobes"),
+    ES("Lóbulos"),
+    PT("Lóbulos"),
+    IT("Lobi"),
+    NL("Lobben"),
+    RU("Лепестки"),
+    TR("Loblar"));
+
+SS_MSG(viewport_sb_lobes_help,
+    EN("Spherical-beta lobes to draw. They add the sharp highlights and "
+       "reflections; 0 hides them all."),
+    JA("描く球面ベータのローブ数です。鋭いハイライトや映り込みを加えます。"
+       "0ですべて隠れます。"),
+    ZH_HANS("要绘制的球面 Beta 波瓣数。它们加上锐利的高光和反射；0 全部隐藏。"),
+    ZH_HANT("要繪製的球面 Beta 波瓣數。它們加上銳利的高光和反射；0 全部隱藏。"),
+    KO("그릴 구면 베타 로브 수입니다. 날카로운 하이라이트와 반사를 더하며, "
+       "0이면 모두 숨깁니다."),
+    DE("Wie viele Kugel-Beta-Keulen gezeichnet werden. Sie fügen scharfe "
+       "Glanzlichter und Spiegelungen hinzu; 0 blendet alle aus."),
+    FR("Nombre de lobes bêta sphériques dessinés. Ils ajoutent les reflets "
+       "nets ; 0 les masque tous."),
+    ES("Cuántos lóbulos beta esféricos se dibujan. Añaden los brillos y "
+       "reflejos nítidos; 0 los oculta todos."),
+    PT("Quantos lóbulos beta esféricos desenhar. Eles acrescentam os brilhos "
+       "e reflexos nítidos; 0 oculta todos."),
+    IT("Quanti lobi beta sferici disegnare. Aggiungono i riflessi netti; 0 "
+       "li nasconde tutti."),
+    NL("Hoeveel sferische-bètalobben worden getekend. Ze voegen scherpe "
+       "glimlichten en spiegelingen toe; 0 verbergt ze allemaal."),
+    RU("Сколько сферических бета-лепестков рисовать. Они добавляют резкие "
+       "блики и отражения; 0 скрывает все."),
+    TR("Çizilecek küresel beta lobu sayısı. Keskin parlamaları ve "
+       "yansımaları eklerler; 0 hepsini gizler."));
+
 SS_MSG(viewport_gamut,
     EN("Gamut"),
     JA("色域"),

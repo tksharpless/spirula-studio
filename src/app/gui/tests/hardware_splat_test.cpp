@@ -349,8 +349,8 @@ static void gpu_sorted_frames() {
         view[3] = .1f*pose; view[7] = -.05f*pose;
         for (int camera = 0; camera < 5; ++camera) {
             const float f = camera == 1 || camera == 3 ? W/(2*3.14159265f) : camera == 2 ? W*.25f : 100;
-            const auto g = read(gpu.render(W,H,view,camera,f,f,0,0,gamut,0,false),W,H);
-            const auto r = read(cpu.render(W,H,view,camera,f,f,0,0,gamut,0,false),W,H);
+            const auto g = read(gpu.render(W,H,view,camera,f,f,0,0,-1,gamut,0,false),W,H);
+            const auto r = read(cpu.render(W,H,view,camera,f,f,0,0,-1,gamut,0,false),W,H);
             if (g != r) throw std::runtime_error("GPU-sorted frame differs from CPU-sorted, pose " +
                 std::to_string(pose) + " camera " + std::to_string(camera));
             ++frames;
@@ -401,7 +401,7 @@ static void coherent_frames() {
     float view[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
     renderer.load(path.string(),center,1);
     auto render = [&](int w, int h, int camera) {
-        return renderer.render(w,h,view,camera,60,60,0,0,gamut,0,false);
+        return renderer.render(w,h,view,camera,60,60,0,0,-1,gamut,0,false);
     };
     auto read = [](unsigned texture, int w, int h) {
         glBindTexture(GL_TEXTURE_2D,texture);
@@ -522,7 +522,7 @@ static bool stochastic_frames() {
         engine_copy_render_to_host(tv(compute,{1,H,W,3}),nil,nil,nil,nil);
         unsigned texture = 0;
         int frames = 0;
-        do { texture = renderer.render(W,H,view,camera,fx,fy,primitive,1,identity,0,false); ++frames; }
+        do { texture = renderer.render(W,H,view,camera,fx,fy,primitive,1,-1,identity,0,false); ++frames; }
         while (renderer.refining() && frames < 1000);
         glBindTexture(GL_TEXTURE_2D,texture); glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_FLOAT,pixels.data());
         double sum = 0, signal = 0;
@@ -539,7 +539,7 @@ static bool stochastic_frames() {
             if (buffer == Buffer::DepthNormal || (buffer == Buffer::RenderNormal && primitive < 2)) continue;
             const auto ref = compute_display(buffer,W,H,cameras[camera],intr,1);
             frames = 0;
-            do { texture = renderer.render(W,H,view,camera,fx,fy,primitive,1,identity,0,false,buffer); ++frames; }
+            do { texture = renderer.render(W,H,view,camera,fx,fy,primitive,1,-1,identity,0,false,buffer); ++frames; }
             while (renderer.refining() && frames < 1000);
             const auto [error, worst] = gl_difference(texture,W,H,ref,.006,std::string("stochastic-")+
                                                       cameras[camera]+"-"+primitives[primitive]+"-"+name);
@@ -659,7 +659,7 @@ int main(int argc, char** argv) {
             std::fflush(stdout);
             for (int p = 0; p < 4; ++p) {
                 const auto start = std::chrono::steady_clock::now();
-                const auto texture = renderer.render(W,H,view,camera_model,fx,fy,p,3,identity,0,false);
+                const auto texture = renderer.render(W,H,view,camera_model,fx,fy,p,3,-1,identity,0,false);
                 glFinish();
                 std::vector<float> pixels(W*H*4);
                 glBindTexture(GL_TEXTURE_2D, texture);
@@ -683,10 +683,10 @@ int main(int argc, char** argv) {
                 const auto start = std::chrono::steady_clock::now();
                 for (int frame = 0; frame < 5; ++frame) {
                     view[3] += .01f;
-                    renderer.render(W,H,view,camera_model,fx,fy,p,3,identity,0,false);
+                    renderer.render(W,H,view,camera_model,fx,fy,p,3,-1,identity,0,false);
                     for (int drain = 0; drain < 2; ++drain) {
                         renderer.finish_sort();
-                        renderer.render(W,H,view,camera_model,fx,fy,p,3,identity,0,false);
+                        renderer.render(W,H,view,camera_model,fx,fy,p,3,-1,identity,0,false);
                     }
                     glFinish();
                 }
@@ -701,11 +701,11 @@ int main(int argc, char** argv) {
                     rotated[8+j] = -std::sin(.02f)*view[j]+std::cos(.02f)*view[8+j];
                 }
                 const auto start = std::chrono::steady_clock::now();
-                renderer.render(W,H,rotated,camera_model,fx,fy,0,3,identity,0,false);
+                renderer.render(W,H,rotated,camera_model,fx,fy,0,3,-1,identity,0,false);
                 renderer.finish_sort();
-                renderer.render(W,H,rotated,camera_model,fx,fy,0,3,identity,0,false);
+                renderer.render(W,H,rotated,camera_model,fx,fy,0,3,-1,identity,0,false);
                 renderer.finish_sort();
-                renderer.render(W,H,rotated,camera_model,fx,fy,0,3,identity,0,false); glFinish();
+                renderer.render(W,H,rotated,camera_model,fx,fy,0,3,-1,identity,0,false); glFinish();
                 std::printf("rotation settle seconds %.3f, sort seconds %.3f\n",
                     std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count(),renderer.sort_seconds());
             }
@@ -725,10 +725,10 @@ int main(int argc, char** argv) {
                     std::vector<float> reference(W*H*3), pixels(W*H*4);
                     TorchTensorView nil{0,4,{0}};
                     engine_copy_render_to_host(tv(reference,{1,H,W,3}),nil,nil,nil,nil);
-                    auto tex = renderer.render(W,H,view,camera_model,fx,fy,p,3,identity,0,false);
+                    auto tex = renderer.render(W,H,view,camera_model,fx,fy,p,3,-1,identity,0,false);
                     for (int drain = 0; drain < 2; ++drain) {
                         renderer.finish_sort();
-                        tex = renderer.render(W,H,view,camera_model,fx,fy,p,3,identity,0,false);
+                        tex = renderer.render(W,H,view,camera_model,fx,fy,p,3,-1,identity,0,false);
                     }
                     glBindTexture(GL_TEXTURE_2D,tex); glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_FLOAT,pixels.data());
                     double mse = 0, mean = 0, maximum = 0;
@@ -757,9 +757,9 @@ int main(int argc, char** argv) {
                     for (int frame = 0; frame < 5; ++frame) {
                         const auto begin = std::chrono::steady_clock::now();
                         // Auto and explicit full SH produce the same image while invalidating the frame cache.
-                        renderer.render(W,H,view,camera_model,fx,fy,p,frame%2 ? c.sh_degree : -1,identity,0,false);
+                        renderer.render(W,H,view,camera_model,fx,fy,p,frame%2 ? c.sh_degree : -1,-1,identity,0,false);
                         renderer.finish_sort();
-                        renderer.render(W,H,view,camera_model,fx,fy,p,frame%2 ? c.sh_degree : -1,identity,0,false);
+                        renderer.render(W,H,view,camera_model,fx,fy,p,frame%2 ? c.sh_degree : -1,-1,identity,0,false);
                         glFinish();
                         hardware_ms.push_back(1000*std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count());
                     }
@@ -769,12 +769,12 @@ int main(int argc, char** argv) {
                     for (const auto& [buffer, name] : kBuffers) {
                         if (buffer == Buffer::RenderNormal && p < 2) continue;
                         const auto ref = compute_display(buffer,W,H,camera_model == 1 ? "FISHEYE" : "PINHOLE",intr,3);
-                        const auto shown = renderer.render(W,H,view,camera_model,fx,fy,p,3,identity,0,false,buffer);
+                        const auto shown = renderer.render(W,H,view,camera_model,fx,fy,p,3,-1,identity,0,false,buffer);
                         const auto [error, worst] = gl_difference(shown,W,H,ref,1,"");
                         std::vector<double> ms;
                         for (int frame = 0; frame < 5; ++frame) {
                             const auto begin = std::chrono::steady_clock::now();
-                            renderer.render(W,H,view,camera_model,fx,fy,p,frame%2 ? c.sh_degree : -1,identity,0,false,buffer);
+                            renderer.render(W,H,view,camera_model,fx,fy,p,frame%2 ? c.sh_degree : -1,-1,identity,0,false,buffer);
                             glFinish();
                             ms.push_back(1000*std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count());
                         }
@@ -873,7 +873,7 @@ int main(int argc, char** argv) {
             forward_3dgs(primitives[primitive],3,false,false,0);
             backend::device_synchronize();
             engine_copy_render_to_host(tv(compute,{1,H,W,3}),nil,nil,nil,nil);
-            const auto texture = renderer.render(W,H,view,camera,fx,fy,primitive,3,gamut,transfer,linear);
+            const auto texture = renderer.render(W,H,view,camera,fx,fy,primitive,3,-1,gamut,transfer,linear);
             glBindTexture(GL_TEXTURE_2D,texture); glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_FLOAT,pixels.data());
             double sum = 0, worst = 0, signal = 0;
             for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) for (int j = 0; j < 3; ++j) {
@@ -903,7 +903,7 @@ int main(int argc, char** argv) {
             for (const auto& [buffer, name] : kBuffers) {
                 if (buffer == Buffer::RenderNormal && primitive < 2) continue;
                 const auto ref = compute_display(buffer,W,H,cameras[camera],intr,3);
-                const auto tex = renderer.render(W,H,view,camera,fx,fy,primitive,3,gamut,transfer,linear,buffer);
+                const auto tex = renderer.render(W,H,view,camera,fx,fy,primitive,3,-1,gamut,transfer,linear,buffer);
                 // A depth stencil on an equisolid rim, where 180 degrees packs into pixels.
                 const double limit = buffer == Buffer::DepthNormal ? .004 : .002;
                 const auto [error, worst] = gl_difference(tex,W,H,ref,limit,std::to_string(pose)+"-"+
@@ -937,7 +937,7 @@ int main(int argc, char** argv) {
         for (int p = 0; p < 4; ++p) {
             forward_3dgs(primitives[p],0,false,false,0); backend::device_synchronize();
             engine_copy_render_to_host(tv(compute,{1,H,W,3}),nil,tv(Ts,{1,H,W,1}),nil,nil);
-            const auto tex = renderer.render(W,H,view,0,100,100,p,0,identity,0,false);
+            const auto tex = renderer.render(W,H,view,0,100,100,p,0,-1,identity,0,false);
             glBindTexture(GL_TEXTURE_2D,tex); glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_FLOAT,pixels.data());
             const int x = W/2, y = H/2-1;
             double error = 0;
@@ -953,7 +953,7 @@ int main(int argc, char** argv) {
         // ImGui blends the texture by its alpha: it must be opaque, the backdrop behind the splats.
         for (const bool light : {false, true}) {
             renderer.set_light(light);
-            const auto tex = renderer.render(W,H,view,0,100,100,0,0,identity,0,false);
+            const auto tex = renderer.render(W,H,view,0,100,100,0,0,-1,identity,0,false);
             glBindTexture(GL_TEXTURE_2D,tex); glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_FLOAT,pixels.data());
             const float* corner = pixels.data();
             const float* middle = pixels.data() + size_t((H/2)*W+W/2)*4;
@@ -985,7 +985,7 @@ int main(int argc, char** argv) {
                 for (int p = 0; p < 4; ++p) {
                     forward_3dgs(primitives[p],0,false,false,0); backend::device_synchronize();
                     engine_copy_render_to_host(tv(compute,{1,H,W,3}),nil,nil,nil,nil);
-                    const auto tex = renderer.render(W,H,view,camera,100,100,p,0,identity,0,false);
+                    const auto tex = renderer.render(W,H,view,camera,100,100,p,0,-1,identity,0,false);
                     glBindTexture(GL_TEXTURE_2D,tex); glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_FLOAT,pixels.data());
                     double worst = 0, signal = 0, gl_signal = 0;
                     for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) for (int j = 0; j < 3; ++j) {

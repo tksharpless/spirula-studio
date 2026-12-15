@@ -657,6 +657,7 @@ void ViewportPanel::build_request(ViewRequest& q, int W, int H) const {
     if (_scene_options) {
         q.primitive = kViewerPrimitives[_primitive_idx];
         q.sh_degree = _sh_degree;
+        q.sb_lobes = _sb_lobes;
     }
     model_c2w(q.c2w);
     compute_intrinsics(W, H, q.fx, q.fy);
@@ -923,7 +924,7 @@ void ViewportPanel::attach_preview_data(const ParsedDataset& ds,
 }
 
 void ViewportPanel::enable_scene_options(
-    const std::string& primitive, int sh_degree_max,
+    const std::string& primitive, int sh_degree_max, int sb_lobes_max,
     const std::string& gamut, int transfer, bool linear,
     std::function<void(const char*, int, bool)> apply_color_space,
     std::function<void()> on_primitive_changed) {
@@ -935,6 +936,8 @@ void ViewportPanel::enable_scene_options(
     // Every band the file carries, which for a slider capped at that same
     // number is simply its top end -- no separate "automatic" entry needed.
     _sh_degree = _sh_degree_max;
+    _sb_lobes_max = std::max(0, sb_lobes_max);
+    _sb_lobes = _sb_lobes_max;
     _gamut_idx = 0;
     for (int i = 0; i < kNumViewerGamuts; i++)
         if (gamut == kViewerGamuts[i]) _gamut_idx = i;
@@ -2040,6 +2043,11 @@ void ViewportPanel::draw_scene_options() {
         if (ui::SliderInt(msg::viewport_sh_degree, &_sh_degree, 0, _sh_degree_max)) _dirty = true;
         ui::help_on_hover(msg::viewport_sh_degree_help);
     }
+    if (_sb_lobes_max > 0) {
+        field();
+        if (ui::SliderInt(msg::viewport_sb_lobes, &_sb_lobes, 0, _sb_lobes_max)) _dirty = true;
+        ui::help_on_hover(msg::viewport_sb_lobes_help);
+    }
     // Gamut names are standards ("DCI-P3"); only the "none" row is a word.
     const char* gamuts[kNumViewerGamuts];
     gamuts[0] = msg::viewport_gamut_none.get();
@@ -2138,7 +2146,7 @@ unsigned ViewportPanel::pump_hardware(int W, int H) {
     if (!_buffer_keys.empty()) HardwareSplatRenderer::buffer(_buffer_keys[_buffer_idx], buffer);
     _hardware.set_light(light_backdrop());
     _hardware_tex = _hardware.render(W, H, view, _cam_model, fx, fy,
-        _primitive_idx, _sh_degree, gamut.data(), _transfer_idx, _linear_color, buffer);
+        _primitive_idx, _sh_degree, _sb_lobes, gamut.data(), _transfer_idx, _linear_color, buffer);
     _refining = _hardware.refining();
     return _hardware_tex;
 }

@@ -42,6 +42,7 @@ struct ViewerServer::Impl {
     bool center_cameras = false;
     bool orbit_navigation = true;
     bool focus_pivot = false;
+    int sb_lobes = 0;
     float up[3] = {0, 0, 1};
     std::vector<float> view_balls;
     bool started = false;
@@ -100,6 +101,7 @@ struct ViewerServer::Impl {
         q.grid_target[1] = (float)req.get_double("grid_ty", 0.0);
         q.grid_target[2] = (float)req.get_double("grid_tz", 0.0);
         q.cam_size_scale = (float)req.get_double("camera_size_scale", 1.0);
+        q.sb_lobes = req.get_int("sb_lobes", -1);
 
         constexpr int MAX_DIM = 2160;   // prevent OOM
         if (q.W <= 0 || q.H <= 0 || std::max(q.W, q.H) > MAX_DIM)
@@ -197,6 +199,7 @@ struct ViewerServer::Impl {
         char up_json[96];
         std::snprintf(up_json, sizeof up_json, ", \"up\": [%.9g, %.9g, %.9g]", up[0], up[1], up[2]);
         body += up_json;
+        body += ", \"sb_lobes\": " + std::to_string(sb_lobes);
         body += ", \"volume\": [";
         for (size_t i = 0; i + 3 < view_balls.size(); i += 4) {
             char ball[128];
@@ -230,6 +233,7 @@ void ViewerServer::start(const std::string& host, int port,
     viewer_upload_grid(post);
 
     im.centers = cfg.centers;
+    im.sb_lobes = cfg.sb_lobes;
     im.center_cameras = cfg.center_cameras;
     im.orbit_navigation = cfg.orbit_navigation;
     im.focus_pivot = cfg.focus_pivot;

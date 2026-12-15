@@ -15,6 +15,8 @@ struct ColorBasis {
     // more during the SH warmup; the lobes always sit at the row's end.
     int sh_degree = 0;
     int sb_lobes = 0;
+    // Of the lobes, how many a viewer draws; < 0 all of them.
+    int sb_shown = -1;
 
     // Bound by the kernels' register arrays (proj_bwd_common.slang,
     // primitives/PrimitiveBase3DGS.cuh).
@@ -78,8 +80,10 @@ inline ColorSpec color_spec(const ColorBasis& color, int64_t row_coeffs) {
     while (stored < ColorBasis::kMaxShDegree &&
            ColorBasis::sh_coeffs_of(stored + 1) <= sh_row)
         stored++;
+    const int shown = color.sb_shown < 0 ? color.sb_lobes
+                                          : std::min(color.sb_shown, color.sb_lobes);
     return {(uint32_t)std::max(0, std::min(stored, color.sh_degree)),
-            (uint32_t)color.sb_lobes, (uint32_t)sh_row};
+            (uint32_t)shown, (uint32_t)sh_row};
 }
 
 // The SH-degree argument of the CUDA primitives that read their basis from a

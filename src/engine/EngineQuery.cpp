@@ -46,6 +46,10 @@ int engine_get_sb_lobes() {
     return engine().sb_lobes;
 }
 
+void engine_set_sb_shown(int lobes) {
+    engine().sb_shown = lobes;
+}
+
 
 void engine_copy_render_to_host(
     TorchTensorView out_rgb,

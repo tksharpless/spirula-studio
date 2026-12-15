@@ -150,6 +150,7 @@ uniform sampler2DArray uSb1;
 uniform int   uSbChunkLayers;
 uniform ivec2 uSbDim;
 uniform int   uSbLobes;
+uniform int   uSbShown;   // of those, the lobes drawn
 uniform vec3  uCamPos;
 
 vec4 fetch1(sampler2DArray tex, int i) { return texelFetch(tex, texCoord(i, uDim), 0); }
@@ -228,7 +229,7 @@ vec3 evalColor(int idx, vec3 pw, float shScale) {
   if (uSbLobes > 0) {
     vec3 d = normalize(pw - uCamPos);
     for (int l = 0; l < 8; l++) {
-      if (l >= uSbLobes) break;
+      if (l >= uSbShown) break;
       vec4 a = fetchSb(idx, 2*l);
       float w = dot(d, normalize(a.xyz));
       if (w > 0.0) col += pow(w, a.w) * fetchSb(idx, 2*l + 1).rgb;

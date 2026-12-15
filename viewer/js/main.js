@@ -230,9 +230,10 @@ function upTransform() {
 // The dataset's viewing volume, a grid of signed distance to its boundary
 // (bubble_grid.bin, written by tools/bubbles/grid_bubble.py): a line of JSON,
 // then one signed byte per cell in steps of `step`, negative inside, in the
-// dataset's frame. While "stay inside" is on, an eye that leaves it is pushed
-// back down the distance's gradient onto the boundary, so it slides along it.
-const volume = { grid: null, on: false,
+// dataset's frame. While "stay inside" is on, in first person and free fly, an
+// eye that leaves it is pushed back down the distance's gradient onto the
+// boundary, so it slides along it. It is on by default there.
+const volume = { grid: null, stay: true,
   // The loaded splat model's: its training frame from the dataset's
   // (scene_transform.json beside it) and whether it is stored Y-up.
   trainFromWorld: null, yUp: false, center: null };
@@ -270,10 +271,157 @@ function gridDistance(G, x) {
   }
   return d * G.step + Math.sqrt(beyond) * G.cell;
 }
+// Staying inside is for moving among the photos' viewpoints, not orbiting.
+const staysInside = () => volume.stay && (nav.mode === 'fps' || nav.mode === 'fly');
+function syncVolumeRows() {
+  const row = $('stay-inside-row');
+  if (row) row.style.display = volume.grid && (nav.mode === 'fps' || nav.mode === 'fly') ? '' : 'none';
+  if ($('stay-inside')) $('stay-inside').checked = volume.stay;
+  const show = $('show-volume-row');
+  if (show) show.style.display = volume.grid ? '' : 'none';
+}
+function setNavMode(mode) {
+  nav.mode = mode;
+  if ($('nav-mode')) $('nav-mode').value = mode;
+  syncVolumeRows();
+  dirty = true;
+}
+// The viewing volume's surface as a cage: its zero contour on slices of the
+// grid every few cells along each axis, as segments in the model's stored
+// frame, coloured by height. Each segment lies in one cell, for marking later.
+function volumeCage(G) {
+  const n = G.shape, every = Math.max(1, Math.ceil(Math.max(...n) / 48));
+  const at = (g) => G.data[(g[0] * n[1] + g[1]) * n[2] + g[2]];
+  const pos = [], col = [], dlt = [];
+  const world = (g) => {
+    const q = [0, 1, 2].map(a => G.origin[a] + (g[a] + 0.5) * G.cell);
+    return toStored([0, 1, 2].map(k => G.axes[0][k] * q[0] + G.axes[1][k] * q[1] + G.axes[2][k] * q[2]));
+  };
+  const push = (ga, gb) => {
+    const a = world(ga), b = world(gb);
+    const t = (ga[2] + gb[2]) / 2 / Math.max(n[2] - 1, 1);
+    const c = [77 + 178 * t, 230 - 128 * t, 255 - 178 * t].map(Math.round);
+    const d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    pos.push(...a, ...b); col.push(...c, ...c); dlt.push(...d, -d[0], -d[1], -d[2]);
+  };
+  const g = [0, 0, 0], corner = [[0, 0], [1, 0], [1, 1], [0, 1]], d = [0, 0, 0, 0];
+  for (let ax = 0; ax < 3; ax++) {
+    const u = (ax + 1) % 3, w = (ax + 2) % 3;
+    for (let s = 0; s < n[ax]; s += every) {
+      g[ax] = s;
+      for (let a = 0; a + 1 < n[u]; a++)
+        for (let b = 0; b + 1 < n[w]; b++) {
+          let neg = 0;
+          for (let c = 0; c < 4; c++) {
+            g[u] = a + corner[c][0]; g[w] = b + corner[c][1];
+            d[c] = at(g); neg += d[c] < 0;
+          }
+          if (neg === 0 || neg === 4) continue;
+          const pts = [];
+          for (let e = 0; e < 4; e++) {
+            const d0 = d[e], d1 = d[(e + 1) % 4];
+            if ((d0 < 0) === (d1 < 0)) continue;
+            const t = d0 / (d0 - d1), c0 = corner[e], c1 = corner[(e + 1) % 4];
+            const p = [0, 0, 0];
+            p[ax] = s; p[u] = a + c0[0] + (c1[0] - c0[0]) * t; p[w] = b + c0[1] + (c1[1] - c0[1]) * t;
+            pts.push(p);
+          }
+          push(pts[0], pts[1]);
+          if (pts.length === 4) push(pts[2], pts[3]);
+        }
+    }
+  }
+  return { pos: new Float32Array(pos), col: new Uint8Array(col), dlt: new Float32Array(dlt) };
+}
+// The surface as a polygon mesh (surface nets): a vertex in each cell the
+// boundary crosses, at the mean of its crossings, and a quad across each grid
+// edge the boundary cuts. Its triangles, shaded by facing and tinted by height,
+// and its edges as lines.
+function volumeSurface(G) {
+  const n = G.shape, m = [n[0] - 1, n[1] - 1, n[2] - 1];
+  if (m.some(x => x < 1)) return null;
+  const at = (i, j, k) => G.data[(i * n[1] + j) * n[2] + k];
+  const vid = new Int32Array(m[0] * m[1] * m[2]).fill(-1);
+  const vg = [];
+  const E = [[0,0,0,1,0,0],[0,1,0,1,1,0],[0,0,1,1,0,1],[0,1,1,1,1,1],
+             [0,0,0,0,1,0],[1,0,0,1,1,0],[0,0,1,0,1,1],[1,0,1,1,1,1],
+             [0,0,0,0,0,1],[1,0,0,1,0,1],[0,1,0,0,1,1],[1,1,0,1,1,1]];
+  for (let i = 0; i < m[0]; i++)
+    for (let j = 0; j < m[1]; j++)
+      for (let k = 0; k < m[2]; k++) {
+        let s = [0, 0, 0], c = 0;
+        for (const e of E) {
+          const d0 = at(i + e[0], j + e[1], k + e[2]), d1 = at(i + e[3], j + e[4], k + e[5]);
+          if ((d0 < 0) === (d1 < 0)) continue;
+          const t = d0 / (d0 - d1);
+          for (let a = 0; a < 3; a++) s[a] += e[a] + (e[a + 3] - e[a]) * t;
+          c++;
+        }
+        if (!c) continue;
+        vid[(i * m[1] + j) * m[2] + k] = vg.length;
+        vg.push([i + s[0] / c, j + s[1] / c, k + s[2] / c]);
+      }
+  const vw = vg.map(g => {
+    const q = [0, 1, 2].map(a => G.origin[a] + (g[a] + 0.5) * G.cell);
+    return toStored([0, 1, 2].map(k => G.axes[0][k] * q[0] + G.axes[1][k] * q[1] + G.axes[2][k] * q[2]));
+  });
+  const tint = (g) => {
+    const t = g[2] / Math.max(m[2], 1);
+    return [77 + 178 * t, 230 - 128 * t, 255 - 178 * t];
+  };
+  const tri = { pos: [], col: [], dlt: [] }, lines = { pos: [], col: [], dlt: [] };
+  const L = [0.36, 0.48, 0.8];
+  const face = (q) => {
+    const [a, b, c, d] = q.map(v => vw[v]);
+    const u = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], v = [d[0] - b[0], d[1] - b[1], d[2] - b[2]];
+    const nn = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    const len = Math.hypot(...nn) || 1;
+    const shade = 0.45 + 0.55 * Math.abs((nn[0] * L[0] + nn[1] * L[1] + nn[2] * L[2]) / len);
+    for (const [x, y, z] of [[0, 1, 2], [0, 2, 3]])
+      for (const [p, o] of [[x, y], [y, z], [z, x]]) {
+        tri.pos.push(...vw[q[p]]);
+        tri.col.push(...tint(vg[q[p]]).map(c => Math.round(c * shade)));
+        tri.dlt.push(...[0, 1, 2].map(k => vw[q[p]][k] - vw[q[o]][k]));
+      }
+    for (let e = 0; e < 4; e++) {
+      const p = q[e], o = q[(e + 1) % 4];
+      if (p > o) continue;   // each shared edge once, from its lower vertex
+      const c = tint(vg[p]).map(Math.round);
+      const dd = [0, 1, 2].map(k => vw[p][k] - vw[o][k]);
+      lines.pos.push(...vw[p], ...vw[o]); lines.col.push(...c, ...c);
+      lines.dlt.push(...dd, ...dd.map(x => -x));
+    }
+  };
+  const cube = (i, j, k) => (i < 0 || j < 0 || k < 0 || i >= m[0] || j >= m[1] || k >= m[2])
+    ? -1 : vid[(i * m[1] + j) * m[2] + k];
+  for (let i = 0; i < n[0]; i++)
+    for (let j = 0; j < n[1]; j++)
+      for (let k = 0; k < n[2]; k++) {
+        const d0 = at(i, j, k);
+        const next = [[i + 1, j, k], [i, j + 1, k], [i, j, k + 1]];
+        for (let a = 0; a < 3; a++) {
+          const [x, y, z] = next[a];
+          if (x >= n[0] || y >= n[1] || z >= n[2] || (d0 < 0) === (at(x, y, z) < 0)) continue;
+          // the four cells about this edge, around it
+          const ring = a === 0 ? [[i, j - 1, k - 1], [i, j, k - 1], [i, j, k], [i, j - 1, k]]
+                     : a === 1 ? [[i - 1, j, k - 1], [i - 1, j, k], [i, j, k], [i, j, k - 1]]
+                     :           [[i - 1, j - 1, k], [i, j - 1, k], [i, j, k], [i - 1, j, k]];
+          const q = ring.map(c => cube(...c));
+          if (q.every(v => v >= 0)) face(q);
+        }
+      }
+  const pack = (b) => ({ pos: new Float32Array(b.pos), col: new Uint8Array(b.col), dlt: new Float32Array(b.dlt) });
+  return { tris: pack(tri), edges: pack(lines) };
+}
+function volumeShapes(G) {
+  const s = volumeSurface(G);
+  return { contours: volumeCage(G), mesh: s?.edges, tinted: s?.tris };
+}
 function setVolume(grid) {
   volume.grid = grid;
-  const row = $('stay-inside-row');
-  if (row) row.style.display = grid ? '' : 'none';
+  volume.stay = true;
+  syncVolumeRows();
+  renderer?.setVolumeShapes(grid ? volumeShapes(grid) : null);
   volume.center = grid ? toStored(grid.center) : null;
   const option = $('center-mode')?.querySelector(`option[value="${VOLUME_CENTER}"]`);
   if (option) option.disabled = !volume.center;
@@ -283,7 +431,7 @@ function setVolume(grid) {
 }
 function keepInVolume() {
   const G = volume.grid;
-  if (!volume.on || !G || camera.model === 'orthographic') return;
+  if (!staysInside() || !G || camera.model === 'orthographic') return;
   const U = upTransform();
   let x = fromStored(mat3.mulVec(mat3.transpose(U), camera.pos));
   let d = gridDistance(G, x);
@@ -735,8 +883,7 @@ async function loadDataset(entries, token) {
   opts.hoverCam = -1;
   showDatasetUI(res.summary);
   const navHint = dsNavigation();
-  nav.mode = navHint ? 'trackball' : 'fly';
-  $('nav-mode').value = nav.mode;
+  setNavMode(navHint ? 'trackball' : 'fly');
   opts.centerMode = res.cameras.length && navHint === 2 ? 3 : 2;
   $('center-mode').value = String(opts.centerMode);
   updateNavLegend();
@@ -1374,7 +1521,7 @@ function wireControls() {
     if (!el) { console.warn('no control #' + id); return; }
     el.addEventListener(ev, fn);
   };
-  bind('nav-mode','change', e => nav.mode = e.target.value);
+  bind('nav-mode','change', e => setNavMode(e.target.value));
   bind('move-speed','input', e => { nav.speedExp = +e.target.value; $('v-speed').textContent = Math.pow(10,+e.target.value).toFixed(2)+'×'; });
   bind('btn-reset','click', () => { if (model) fitModel(); else nav.reset(); });
 
@@ -1418,7 +1565,8 @@ function wireControls() {
   });
   bind('fov','input', e => { camera.fov = +e.target.value*Math.PI/180; fovMemory[camera.model] = camera.fov; $('v-fov').textContent = e.target.value+'°'; dirty=true; });
   bind('up-axis','change', e => setUpAxis(e.target.value));
-  bind('stay-inside','change', e => { volume.on = e.target.checked; dirty = true; });
+  bind('stay-inside','change', e => { volume.stay = e.target.checked; dirty = true; });
+  bind('volume-style','change', e => { opts.volumeStyle = e.target.value; dirty = true; });
   bind('center-mode','change', e => setCenterMode(e.target.value));
   bind('flat-shade','change', e => { opts.flatShade = e.target.checked; dirty=true; });
   bind('mesh-color','change', e => { opts.meshColor = e.target.checked; dirty=true; });

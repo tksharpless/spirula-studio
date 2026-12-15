@@ -363,7 +363,7 @@ void forward_3dgs(
         }
     }
 
-    const ColorBasis color{sh_degree, engine().sb_lobes};
+    const ColorBasis color{sh_degree, engine().sb_lobes, engine().sb_shown};
     const bool has_tile_mask = engine().fwd.tile_active.data_ptr() != nullptr;
     DeviceVector<float> proj_radii =
         has_tile_mask ? DeviceVector<float>() : engine().optim.radii;

@@ -525,6 +525,13 @@
         </div>
         <input type="range" id="camera-size-slider" min="-1" max="1" step="0.05" value="0" autocomplete="off"/>
       </div>
+      <div class="ctrl-row" id="sb-lobes-row" style="display:none" title="Hide the lobes that model highlights and reflections">
+        <div class="ctrl-label">
+          <span>Highlight lobes (SB)</span>
+          <span class="val" id="sb-lobes-val">0</span>
+        </div>
+        <input type="range" id="sb-lobes-slider" min="0" max="0" step="1" value="0" autocomplete="off"/>
+      </div>
     </div>
 
     <!-- Progress Bar -->
@@ -744,6 +751,7 @@ function getRenderSettings() {
     show_grid: $("show-grid").checked ? "1" : "0",
     // log-scale slider in [-1, 1] -> scale in [0.1, 10]
     camera_size_scale: Math.pow(10, parseFloat($("camera-size-slider").value)).toFixed(3),
+    sb_lobes: $("sb-lobes-slider").value,
   };
 }
 
@@ -1024,6 +1032,10 @@ async function fetchScene() {
     Volume.balls = (Array.isArray(j.volume) ? j.volume : [])
       .map(b => b.map(Number)).filter(b => b.length === 4 && b[3] > 0 && b.every(isFinite));
     $("stay-inside-row").style.display = Volume.balls.length ? "" : "none";
+    const lobes = Math.max(0, j.sb_lobes | 0), sb = $("sb-lobes-slider");
+    sb.max = lobes; sb.value = lobes;
+    $("sb-lobes-val").textContent = lobes;
+    $("sb-lobes-row").style.display = lobes > 0 ? "" : "none";
     Nav.mode = j.orbit_navigation === false ? "fly" : "turntable";
     $("nav-mode").value = Nav.mode;
     showHint(hintFor(Nav.mode));
@@ -1112,6 +1124,7 @@ async function sendRenderRequest() {
     grid_dist: v3.len(v3.sub(cam.pos, cam.target)),
     grid_tx: cam.target[0], grid_ty: cam.target[1], grid_tz: cam.target[2],
     camera_size_scale: settings.camera_size_scale,
+    sb_lobes: settings.sb_lobes,
   });
   const img = $("canvas-img");
   _inFlight = true;
@@ -1529,6 +1542,10 @@ $("stay-inside").addEventListener("change", e => {
   Viewer.requestRender();
 });
 
+$("sb-lobes-slider").addEventListener("input", e => {
+  $("sb-lobes-val").textContent = e.target.value;
+  Viewer.requestRender();
+});
 $("camera-size-slider").addEventListener("input", e => {
   $("camera-size-val").textContent = "x" + Math.pow(10, parseFloat(e.target.value)).toFixed(2);
   Viewer.requestRender();

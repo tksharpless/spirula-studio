@@ -774,6 +774,7 @@ struct EngineState {
     int     num_sh         = 0;
     int     sh_degree      = 0;
     int     sb_lobes       = 0;
+    int     sb_shown       = -1;   // a viewer's cap on the lobes drawn
     bool    packed         = false;
     VisitStats visit;
     // Binning tile edge in pixels the caller asked for, or 0 to let the

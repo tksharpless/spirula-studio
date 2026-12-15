@@ -34,6 +34,14 @@ struct BackgroundView {
     BackgroundView& operator=(const BackgroundView&) = delete;
 };
 
+// The lobes a viewer frame draws, put back to all for training after it.
+struct ShownLobes {
+    explicit ShownLobes(int lobes) { engine_set_sb_shown(lobes); }
+    ~ShownLobes() { engine_set_sb_shown(-1); }
+    ShownLobes(const ShownLobes&) = delete;
+    ShownLobes& operator=(const ShownLobes&) = delete;
+};
+
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -289,6 +297,7 @@ struct RenderWorker::Impl {
                               tvp(vm, 4, {1, 4, 4}),
                               tvp(intr, 4, {1, 4}),
                               tvp(dist, 4, {1, 8}));
+            const ShownLobes lobes(q.sb_lobes);
             forward_3dgs(primitive, sh_deg, cfg.packed, false, 0);
             engine_copy_render_to_host(tvp(rgb.data(), 4, {1, H, W, 3}), tv_null(),
                                        tvp(Ts.data(), 4, {1, H, W, 1}),
@@ -672,11 +681,13 @@ struct RenderWorker::Impl {
                 mix(vm, sizeof vm);
                 mix(intr, sizeof intr);
                 mix(&sh_deg, sizeof sh_deg);
+                mix(&q.sb_lobes, sizeof q.sb_lobes);
                 mix(&step, sizeof step);
                 engine_arm_stochastic(cfg.scene_slot + 1, key);
             }
             BackgroundView view(cfg.background_draw_on && q.key == "rgb_raw",
                                 cfg.background_base_view);
+            const ShownLobes lobes(q.sb_lobes);
             forward_3dgs(primitive, sh_deg, cfg.packed,
                          want_median, want_dist ? 2 : 0,
                          q.key == "render_normal");

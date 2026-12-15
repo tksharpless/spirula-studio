@@ -215,6 +215,15 @@
           <option value="6" disabled>Viewing volume center</option>
         </select>
       </div>
+      <div class="row" id="show-volume-row" style="display:none">
+        <div class="label"><span>Show Viewing Volume</span></div>
+        <select autocomplete="off" id="volume-style" title="Draw the viewing volume's surface, coloured by height">
+          <option value="off" selected>Off</option>
+          <option value="contours">Contours</option>
+          <option value="mesh">Mesh</option>
+          <option value="tinted">Tinted surface</option>
+        </select>
+      </div>
       <div class="row">
         <div class="label"><span>Show Axes / Grid</span>
           <label class="toggle"><input autocomplete="off" type="checkbox" id="grid"><span class="track"></span></label>

@@ -32,7 +32,7 @@ public:
     static bool buffer(const std::string& key, Buffer& out);
     // primitive: 0 3dgs, 1 mip, 2 3dgut, 3 2dgs
     unsigned render(int width, int height, const float view[16], int camera,
-                    float fx, float fy, int primitive, int degree,
+                    float fx, float fy, int primitive, int degree, int lobes,
                     const float gamut[9], int transfer, bool linear,
                     Buffer buffer = Buffer::Rgb);
     // White behind the splats rather than black (the light theme).

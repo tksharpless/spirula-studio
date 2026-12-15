@@ -143,6 +143,7 @@ struct ViewRequest {
     // render in flight is never half-switched.
     std::string primitive;    // "" = ViewerRenderConfig::primitive
     int sh_degree = -1;       // < 0 = the warmup schedule
+    int sb_lobes = -1;        // spherical-beta lobes drawn; < 0 = all
 
     // ---- a frame for a file rather than for the screen ----
     // No overlays and no display transform: ViewResult::rgba8 comes back as

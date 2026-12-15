@@ -81,7 +81,7 @@ public:
     // two callbacks are the owner's because both are engine calls; only it
     // holds the engine lock. `sh_degree_max` caps the SH slider.
     void enable_scene_options(
-        const std::string& primitive, int sh_degree_max,
+        const std::string& primitive, int sh_degree_max, int sb_lobes_max,
         const std::string& gamut, int transfer, bool linear,
         std::function<void(const char* gamut, int transfer, bool linear)>
             apply_color_space,
@@ -513,6 +513,8 @@ private:
     int _primitive_idx = 0;       // index into kViewerPrimitives
     int _sh_degree = -1;          // < 0 = every band the file carries
     int _sh_degree_max = 0;       // what the file carries (the slider's top)
+    int _sb_lobes = -1;           // spherical-beta lobes drawn; < 0 = all
+    int _sb_lobes_max = 0;
     int _gamut_idx = 0;           // index into kViewerGamuts
     int _transfer_idx = 0;        // colorspace::Transfer
     bool _linear_color = false;
