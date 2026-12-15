@@ -8,6 +8,7 @@
 #include "app/gui/DatasetPrep.h"
 #include "app/gui/HeifPhoto.h"
 #include "app/gui/Subprocess.h"
+#include "i18n/catalog/Data.h"
 #include "i18n/catalog/Dataset.h"
 
 #include "core/ColorSpace.h"
@@ -288,7 +289,7 @@ void collect_preview_frames(PreviewSource& src, int offers,
              src.input, fs::directory_options::skip_permission_denied |
                             fs::directory_options::follow_directory_symlink, ec), end;
          !cancel.load() && !ec && it != end; it.increment(ec)) {
-        if (image_discovery::skip_cache(it)) continue;
+        if (image_discovery::skip_ignored(it)) continue;
         if (it->is_regular_file(ec) && is_image_file(it->path()))
             all_files.push_back(it->path().string());
     }
@@ -328,7 +329,12 @@ bool load_preview_frame(const PreviewSource& src, const PreviewFrame& frame,
         std::string why;
         if (frame.path.empty() ||
             !load_photo(src, frame.path, w, h, rgb, folder, cancel, why)) {
-            error = why.empty() ? dmsg::preview_frame_unreadable.get() : why;
+            if (why.empty())
+                why = frame.path.empty()
+                          ? std::string(dmsg::preview_frame_unreadable.get())
+                          : spirula::i18n::format(spirula::i18n::msg::data::file_unreadable,
+                                                  {frame.path});
+            error = why;
             return false;
         }
         return true;

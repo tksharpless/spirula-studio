@@ -233,8 +233,27 @@ bool GuiApp::feature_model_missing() const {
 }
 
 void GuiApp::request_feature_download() {
-    start_downloads_with_consent(
-        _feat_download, sfm_feature_downloads(_sfm_job.features, _sfm_job.matcher));
+    for (const std::string& id : sfm_own_weights(_sfm_job.features, _sfm_job.matcher))
+        if (app::own_weights_path(id).empty()) {
+            _own_weights.choose(id, feature_weights_switch());
+            return;
+        }
+    _feat_download.start(sfm_feature_downloads(_sfm_job.features, _sfm_job.matcher));
+}
+
+// A LoMa or ALIKED file for another variant moves the frontend to the one the
+// list has: the matcher itself, or the variant whose descriptor it is.
+OwnWeightsSwitch GuiApp::feature_weights_switch() {
+    auto variant = [](const std::string& id) {
+        for (int i = 0; i < (int)std::size(kSfmFeatures); ++i) {
+            const std::string f = kSfmFeatures[i];
+            const std::vector<std::string> reads = sfm_own_weights(i, 0);
+            if (f != "sift" && (f == id || (!reads.empty() && reads.front() == id))) return i;
+        }
+        return -1;
+    };
+    return {[variant](const std::string& id) { return variant(id) >= 0; },
+            [this, variant](const std::string& id) { _sfm_job.features = variant(id); }};
 }
 
 // The detector and, with LightGlue, the matcher: what they cost and a button
@@ -249,18 +268,38 @@ void GuiApp::draw_feature_download() {
         ImGui::PopID();
         return;
     }
+    // The user's files, one row each; a LoMa bundle fills all three.
+    const std::vector<std::string> own = sfm_own_weights(_sfm_job.features, _sfm_job.matcher);
+    for (const std::string& id : own) _own_weights.draw_row(id, feature_weights_switch());
+    // ALIKED and LightGlue: a file of the user's in place of either download.
+    const std::vector<std::string> fetched =
+        sfm_fetched_weights(_sfm_job.features, _sfm_job.matcher);
+    std::vector<WeightsChoice> open;
+    for (const std::string& id : fetched)
+        if (!_own_weights.draw_chosen(id, feature_weights_switch()))
+            open.push_back({id, feature_weights_switch()});
     if (!feature_model_missing()) {
-        ui::TextColored(kOk, dmsg::feat_model_ready);
+        if (own.empty() && (fetched.empty() || !open.empty())) {
+            ui::TextColored(kOk, dmsg::feat_model_ready);
+            ImGui::SameLine();
+            _own_weights.draw_use_file(open);
+        }
         return;
     }
+    const std::vector<PendingDownload> pending =
+        sfm_feature_downloads(_sfm_job.features, _sfm_job.matcher);
+    if (pending.empty()) return;
     uint64_t bytes = 0;
-    for (const PendingDownload& d :
-         sfm_feature_downloads(_sfm_job.features, _sfm_job.matcher))
-        bytes += d.bytes;
+    for (const PendingDownload& d : pending) bytes += d.bytes;
     ui::BeginCallout("##featdl");
     if (ui::DownloadButton(dmsg::feat_get_model)) request_feature_download();
     ImGui::SameLine();
     ui::TextDisabledRaw(human_bytes(bytes));
+    for (const WeightsChoice& c : open)
+        if (sfm_weights_missing(c.id)) {
+            _own_weights.draw_choose(c.id, c.sw);
+            break;
+        }
     if (dl.state() == FileDownload::State::Failed)
         ui::TextColoredWrappedRaw(kErr, dl.status());
     ui::EndCallout();

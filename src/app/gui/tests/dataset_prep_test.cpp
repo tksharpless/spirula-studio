@@ -12,6 +12,7 @@
 #include "app/gui/DatasetPrep.h"
 #include "app/gui/DatasetRecord.h"
 #include "app/gui/FilmReel.h"
+#include "app/gui/HeifPhoto.h"
 #include "app/gui/PickSheet.h"
 #include "app/gui/mask/MaskLayer.h"
 #include "core/Sha256.h"
@@ -190,8 +191,10 @@ void test_camera_scan_skips_mask_edits() {
     for (const char* dir : {mk::kLayerDirName, gui::kLegacyFeatureMaskDirName, "lookalike"})
         for (const char* f : {"cam0/f0.base.png", "cam0/f0.drop.png", "cam0/f0.keep.png"})
             write_png(root / dir / f, 16, 12, 255);
-    write_png(root / image_discovery::kProgressiveCache / "images" / "4x3" / "cached.png", 4, 3, 127);
-    write_png(root / "cam0" / image_discovery::kProgressiveCache / "external" / "cached.png", 4, 3, 127);
+    for (const fs::path& level : {root / "cam0_2", root / "cam1" / "rig_4"}) {
+        write_png(level / "cached.png", 4, 3, 127);
+        std::ofstream(level / image_discovery::kDownscaleMarker) << "x";
+    }
     const std::vector<std::string> cams = gui::camera_subfolders(root.string());
     std::string listed;
     for (const std::string& c : cams) listed += c + " ";
@@ -201,7 +204,7 @@ void test_camera_scan_skips_mask_edits() {
     for (const std::string& c : cams)
         edits |= c.rfind(mk::kLayerDirName, 0) == 0 || c.rfind(gui::kLegacyFeatureMaskDirName, 0) == 0;
     check(!edits, "camera scan: nothing under mask_edits/ or feature_masks/: " + listed);
-    check(!gui::folder_has_images((root / image_discovery::kProgressiveCache).string()),
+    check(!gui::folder_has_images((root / "cam0_2").string()),
           "a cache-only folder is not a photo source");
     const auto groups = app::group_frames_by_camera(root.string());
     bool cached_group = false;
@@ -1113,7 +1116,46 @@ void test_photo_folder_sequences() {
     check(gui::input_sequences(job, in).empty(), "sequences: none unless sequential");
 }
 
+void test_hidden_dotfiles_ignored() {
+    const fs::path root = scratch("dotfiles");
+    const fs::path only_hidden = root / "only_hidden";
+    fs::create_directories(only_hidden);
+    std::ofstream(only_hidden / "._IMG_0001.HEIC", std::ios::binary) << "AppleDouble";
+    std::ofstream(only_hidden / ".DS_Store", std::ios::binary) << "Finder";
+    check(!gui::is_image_file(only_hidden / "._IMG_0001.HEIC"),
+          "AppleDouble HEIC sidecar is not an image file");
+    check(!gui::is_heif_path((only_hidden / "._IMG_0001.HEIC").string()),
+          "AppleDouble HEIC sidecar is not a HEIF file");
+    check(!gui::is_video_path((only_hidden / "._clip.mp4").string()),
+          "AppleDouble video sidecar is not a video file");
+    check(!gui::folder_has_images(only_hidden.string()) &&
+              !gui::folder_has_heif(only_hidden.string()),
+          "folder with only AppleDouble and .DS_Store files has no images or HEIC");
+
+    const fs::path photos = root / "photos";
+    write_jpg(photos / "IMG_0001.jpg", 16, 12, 0);
+    std::ofstream(photos / "._IMG_0001.HEIC", std::ios::binary) << "AppleDouble";
+    std::ofstream(photos / "._a.jpg", std::ios::binary) << "AppleDouble";
+    std::ofstream(photos / ".DS_Store", std::ios::binary) << "Finder";
+    write_jpg(photos / ".AppleDouble" / "b.jpg", 16, 12, 1);
+    write_jpg(photos / ".Trashes" / "c.jpg", 16, 12, 2);
+
+    const auto sizes = gui::DatasetPrep::image_sizes(photos.string());
+    check(sizes.size() == 1 && sizes[0].name == "IMG_0001.jpg",
+          "DatasetPrep::image_sizes excludes AppleDouble sidecars and hidden folders");
+
+    const auto cams = gui::camera_subfolders(photos.string());
+    check(cams.size() == 1 && cams[0].empty(),
+          "camera_subfolders ignores .AppleDouble and .Trashes");
+
+    const auto groups = app::group_frames_by_camera(photos.string());
+    check(groups.size() == 1 && groups.at("").size() == 1 &&
+              fs::path(groups.at("")[0]).filename() == "IMG_0001.jpg",
+          "group_frames_by_camera ignores hidden dotfiles and hidden folders");
+}
+
 int main() {
+    test_hidden_dotfiles_ignored();
     test_photo_folder_sequences();
     test_geometry_reel_outputs();
     test_mask_output_ownership();

@@ -551,6 +551,8 @@ double engine_take_data_wait_seconds();
 void engine_resolve_data_error(bool retry);
 // Training images newly found to keep no pixel of their mask (DataManager::take_empty_masks).
 std::vector<int32_t> engine_take_empty_masks();
+// When training ends (DataManager::stop_prefetch); the fetches still work.
+void engine_stop_train_prefetch();
 
 // Render one eval image by dataset index, using the training decode and warp path.
 // The installed GT remains available to the host-copy functions. Returns face count.
@@ -822,9 +824,9 @@ void engine_scene_set_background_image(int slot, const uint32_t* rgba, int w, in
                                        uint64_t key);
 // The key of the picture the slot holds, 0 for none.
 uint64_t engine_scene_background_image_key(int slot);
-// After engine_scene_activate, for this render only: 1 fills the sky with
-// `rgb` (display sRGB), 2 with the slot's picture, `rot` (row-major) taking
-// world rays into its frame (BackgroundImageFrame). Else the slot's own sky.
+// After engine_scene_activate, for this render only: 1 `rgb` (display sRGB),
+// 2 the slot's picture with `rot` (row-major) into its frame, 3 nothing.
+// Else the slot's own sky.
 void engine_scene_bind_fill(int slot, int mode, const float rgb[3], const float rot[9]);
 
 // Overwrite one attribute array of a loaded slot in place, at the shape
@@ -888,6 +890,7 @@ struct CheckpointExport {
     bool has_up = false;
     float up[3] = {0, 0, 1};
     std::vector<float> view_balls;
+    bool refinement_score = false;
 };
 
 // Writes basename.ply/.tar and, for skybox backgrounds, background.webp.
@@ -913,6 +916,8 @@ int engine_load_checkpoint(std::string input_dir, bool restore_projective_depth 
 struct EngineModelSnapshot {
     int step = -1;               // -1: nothing captured
     int64_t splats = 0;
+    bool refinement_score = false;
+    bool score_was_transformed = false;
     std::vector<size_t> ranges;  // bytes per copied buffer, to check the layout on restore
     std::unique_ptr<char[]> host;
     size_t host_bytes = 0;       // capacity of `host`, reused across captures
@@ -922,6 +927,6 @@ struct EngineModelSnapshot {
 // Under engine_mutex. In host memory when its headroom allows (as the async
 // checkpoint snapshot judges it), else streamed to `spill_path`.
 void engine_capture_model(EngineModelSnapshot& snap, int step, const std::string& spill_path,
-                          double projected_device_peak);
+                          double projected_device_peak, bool refinement_score = false);
 // Under engine_mutex. Throws when the buffers no longer match what was captured.
 void engine_restore_model(const EngineModelSnapshot& snap);

@@ -896,6 +896,7 @@ EngineStepConfig build_step_config(const TrainConfig& c, const RunState& st, int
     cfg.densify.score_power = c.densify_score_power;
     cfg.densify.score_clip_quantile = c.densify_score_clip_quantile;
     cfg.densify.final_score_power = c.densify_final_score_power;
+    cfg.densify.preserve_export_score = c.export_refinement_score;
     cfg.densify.learned_score = c.densify_learned_score;
     cfg.loss.learned_score = c.densify_learned_score && cfg.loss.compute_loss_map;
     cfg.densify.oversize_split_fraction = c.densify_oversize_split_fraction;
@@ -1589,8 +1590,7 @@ void TrainerSession::setup_val_views() {
 }
 
 void TrainerSession::set_downscale_cache(DataManagerConfig& dm) const {
-    dm.cache_progressive_images = cfg.cache_downscaled_images && !_resolution_stages.empty();
-    dm.cache_fitted_images = cfg.cache_downscaled_images;
+    dm.cache_downscaled_images = cfg.cache_downscaled_images;
     dm.image_dir = (fs::path(cfg.data) / cfg.image_dir).lexically_normal().string();
     const float d = cfg.train_resolution_divisor;
     if (!cfg.cache_downscaled_images || !(d >= 2.0f) || d != std::floor(d)) return;
@@ -2135,7 +2135,7 @@ void TrainerSession::setup_engine_steps() {
             log(divisor > 1 ? lfmt(lmsg::progressive_stage, {(long long)divisor, (long long)from})
                             : lfmt(lmsg::progressive_stage_full, {(long long)from}));
     }
-    set_downscale_cache(dm);   // after the stages, which it reads
+    set_downscale_cache(dm);
     engine_setup_data_manager(
         dm, ds.camera_models, ds.camera_distortions,
         ds.image_filenames,
@@ -2377,7 +2377,8 @@ std::future<void> TrainerSession::write_checkpoint(int step, bool full, bool per
     const CheckpointExport files{
         cfg.background_export_height, basename, cfg.export_y_up, cfg.background_export_y_up,
         roi_cameras ? save_region_cameras(out_dir.string(), *roi_cameras) : "",
-        true, {scene_up[0], scene_up[1], scene_up[2]}, view_balls};
+        true, {scene_up[0], scene_up[1], scene_up[2]}, view_balls,
+        cfg.export_refinement_score};
     const std::string root = out_dir.string();
     if (periodic) {
         const auto vram = _forecast.vram(false);
@@ -2565,6 +2566,8 @@ void TrainerSession::observe_memory(int step, int64_t splats_ran) {
 }
 
 void TrainerSession::train(const TrainerCallbacks& cb) {
+    // Left running, the prefetch decoders outlive main() and read destroyed statics.
+    struct StopPrefetch { ~StopPrefetch() { engine_stop_train_prefetch(); } } stop_prefetch;
     try {
         train_steps(cb);
     } catch (const std::exception& e) {
@@ -2894,7 +2897,8 @@ void TrainerSession::train_steps(const TrainerCallbacks& cb) {
                     try {
                         const double peak = _forecast.vram(false).peak_mean;
                         std::lock_guard<std::mutex> lk(engine_mutex);
-                        engine_capture_model(best_model, completed, spill.path.string(), peak);
+                        engine_capture_model(best_model, completed, spill.path.string(), peak,
+                                             cfg.export_refinement_score);
                     } catch (const std::exception& e) {
                         best_model.step = -1;
                         log(lfmt(lmsg::val_best_save_failed, {e.what()}));

@@ -35,6 +35,7 @@
 #include "app/gui/MeshRunner.h"
 #include "app/gui/MeshMonitor.h"
 #include "app/gui/ModelCache.h"
+#include "app/gui/OwnWeightsPicker.h"
 #include "app/gui/RecentList.h"
 #include "app/gui/Screenshot.h"
 #include "app/gui/SegmentPanel.h"
@@ -106,6 +107,11 @@ public:
     // Something is moving without the user touching anything -- a render
     // playing back or being written -- so frames must keep coming.
     bool animating() const { return _compare.animating() || _images.animating() || _mask_editor.animating() || _source_view.animating(); }
+    bool gpu_work_active() {
+        return training_busy() || _runner.web_render_active() ||
+               _viewport.render_work_active() || _images.render_work_active() ||
+               _compare.render_work_active();
+    }
 
     // What a script needs to know that is not on screen as a widget: the
     // screen, what is running, what is open. A JSON object body without the
@@ -142,7 +148,7 @@ private:
         MeshSource, MeshPhotos, MeshOutput, AddSplatFile, SplatFolder,
         EditSaveFile, EditSaveFolder, RenderProjectSave, RenderProjectOpen,
         RenderOutput, RenderAddModel, RenderBackground, StencilFile, SeedPointcloud,
-        ConfigPath, LidarSource, ResumeRun, SourceLut, ExportOutput
+        ConfigPath, LidarSource, ResumeRun, SourceLut, ExportOutput, OwnWeights
     };
     // Which reconstruction back end the New Dataset screen runs.
     enum class Engine { BuiltIn, Colmap };
@@ -190,6 +196,11 @@ private:
                    const std::string& suggested_name = {});
 
     // ---- actions ----
+
+    static DatasetFolders saved_dataset_folders(const std::string& dir);
+    DatasetFolders resolve_dataset_folders(const std::string& dir) const;
+    void remember_dataset_folders(const DatasetFolders& f, bool save = true);
+    void forget_dataset_folders(const std::string& dir);
 
     // By value: callers pass paths out of _recent, which remember() reorders.
     // `keep_log` keeps a reconstruction handoff's build log; `seed` is the
@@ -411,7 +422,7 @@ private:
     void sync_dataset_jobs();
     // The selected checkpoint and detector; empty paths until both are here.
     MaskModelFiles selected_mask_model() const;
-    // Fetch them (with consent), and whether a run would need them and not
+    // Fetch them, and whether a run would need them and not
     // find them. `detector_id` is ignored for an entry that takes none.
     void request_model_download(const std::string& id, const std::string& detector_id);
     bool mask_model_missing() const;
@@ -419,41 +430,25 @@ private:
     // What is missing and the button that fetches it, or its download's bar.
     void draw_model_fetch(FileDownload& dl, const spirula::i18n::Msg& missing,
                           const spirula::i18n::Msg& get, const std::function<void()>& request);
-    bool license_accepted(const std::string& family) const;
-    mutable std::vector<std::string> _accepted_cache;   // gui.conf, as of _accepted_frame
-    mutable int _accepted_frame = -1;
-    // Raises one modal per family not yet accepted, in order, then runs `then`.
-    // Cancelling any of them drops the rest and `then` never runs.
-    // `declined` runs when the user cancels one of them instead.
-    void request_licenses(std::vector<std::string> families, std::function<void()> then,
-                          std::function<void()> declined = nullptr);
-    void advance_license_queue();
-    // Starts a queue of files after the consent every one of them names: the dialog
-    // first when a licence is missing, the download then, nothing on a refusal.
-    // The one door for a download that is not a SAM / detector checkpoint.
-    void start_downloads_with_consent(DownloadQueue& queue, std::vector<PendingDownload> files);
-    // Said when a licence dialog is cancelled: the log, and a line by the fetch button.
-    void note_license_declined(const spirula::i18n::Msg& what);
 
-    // A batch asks for every licence its rows need, once, before the first row
+    // A batch chooses every weights file its rows need, once, before the first row
     // starts, then fetches what is missing, then starts. Never mid-batch.
     struct BatchFetchPlan {
-        std::vector<std::string> families;                           // unaccepted, each once
         std::vector<std::pair<std::string, std::string>> masks;      // model id, detector id
         std::vector<std::string> geometries;
         std::vector<size_t> fetchers;                                // _batch_fetchers still to run
+        std::vector<std::string> own;                                // weights files to choose
         bool empty() const {
-            return families.empty() && masks.empty() && geometries.empty() && fetchers.empty();
+            return masks.empty() && geometries.empty() && fetchers.empty() && own.empty();
         }
     };
     // A download a batch needs beyond the masking and geometry checkpoints. A
     // feature registers one; the plan and the pump know no feature by name.
     struct BatchFetcher {
-        // True when `needs` calls for a download that is not on disk yet; the
-        // licence families it would ask about are appended to `families`.
-        std::function<bool(const BatchModelNeeds& needs, std::vector<std::string>& families)> due;
+        // True when `needs` calls for a download that is not on disk yet.
+        std::function<bool(const BatchModelNeeds& needs)> due;
         std::function<FileDownload*()> active;   // its download while it runs, else null
-        std::function<void()> start;             // begins it (consent was given first)
+        std::function<void()> start;             // begins it
     };
     void add_batch_fetcher(BatchFetcher f) { _batch_fetchers.push_back(std::move(f)); }
     std::vector<BatchFetcher> _batch_fetchers;
@@ -582,6 +577,8 @@ private:
     void open_segment(const PreviewSource& src,
                       std::optional<PreviewFrame> initial = std::nullopt);
     void draw_masking_options(const MaskingPanel& p);
+    // A class model's settings, which are boxes to tick: no polarity, words or clicks.
+    void draw_class_masking();
     // The job's mask_* fields from the shared settings; `mask_enable` excepted.
     void fill_masking(PrepJob& prep) const;
     std::string resolved_worker_devices() const;
@@ -593,15 +590,17 @@ private:
     // reconstruction -- the only case where the real cameras are known -- and
     // on the input the mask combo points at otherwise.
     void open_geometry_preview();
-    // Fetch the selected checkpoint. No consent gate: the Metric3D exports are
-    // CC0 and BSD (src/metric3d/model/Fetch.h), unlike the SAM weights. The
-    // largest is two files, so what is pending is a queue.
+    // Choose the selected model's weights file, or fetch Marigold's install.
     void request_geometry_download();
     bool geometry_model_missing() const;
-    // The same for the learned frontend, whose detector and matcher are two
-    // downloads of their own (src/aliked/model/Fetch.h).
+    // How a file chosen for `own` may move the model selection; empty for
+    // Marigold's anchor.
+    OwnWeightsSwitch geometry_weights_switch(const std::string& own);
+    // The same for the learned frontend: ALIKED's detector and matcher are
+    // downloads (src/aliked/model/Fetch.h), LoMa's and FlexGlue's the user's files.
     void request_feature_download();
     bool feature_model_missing() const;
+    OwnWeightsSwitch feature_weights_switch();
     // The step list and its bars, in place of the one stage line.
     void draw_dataset_steps();
     void draw_scan_view(float h);
@@ -658,8 +657,8 @@ private:
     // Every option back to what a freshly picked input would have given it.
     // The inputs, the output folder and the mask prompt are not options.
     void reset_recon_options();
-    // What one input's images are fitted with, resolved down the row list.
-    void source_lens(size_t input, std::string& model, float& focal) const;
+    // What one input's lenses are fitted with and start from, for the geometry preview.
+    PreviewLenses preview_lenses(size_t input);
     // What the output folder holds, at 1 Hz rather than per frame: the answer
     // now costs a directory scan (a Metashape export is found by extension).
     const WorkspaceState& workspace_state();
@@ -681,7 +680,6 @@ private:
     void draw_feature_download();
     void draw_colmap_options(bool locked);
     void draw_tool_locations();
-    void draw_license_modal();
     void draw_language_menu();       // the picker, and the CJK font prompt
     void draw_font_offer(float wrap);   // that prompt, wrapped at `wrap` (0: the window)
     void draw_train();
@@ -1307,7 +1305,6 @@ private:
     // that tries it on one frame, and the checkpoint fetch.
     GeometryJob _geometry;
     DenseJob _dense;
-    FileDownload _dense_download;
     // Starting points the app chose for one dataset rather than the user:
     // dropped again when another dataset opens.
     std::string _app_seed;
@@ -1346,9 +1343,11 @@ private:
     double _dense_probe_time = -1.0;
     bool _dense_probe_found = false;
     bool _seed_other = false;          // "Other PLY file" picked, no file yet
-    // RoMa's licence and its batch fetcher. Once, before anything asks either.
-    void init_dense();
+    // Choose the RoMa v2 weights file.
     void request_dense_download();
+    std::pair<std::string, OwnWeightsSwitch> first_missing_own_weights(bool mask, bool feat,
+                                                                       bool geom, bool dense);
+    WeightsChoice first_missing_fetched(bool mask, bool feat, bool geom);
     bool dense_model_missing() const;
     GeometryPanel _geometry_panel;
     PartitionPanel _partition_panel;
@@ -1429,17 +1428,10 @@ private:
     FontSet _fonts;
     FileDownload _font_download;
     const CjkFace* _font_fetching = nullptr;
-    std::string _license_notice;      // what a cancelled dialog left undone
     BatchFetchPlan _batch_fetch;      // what the batch is fetching before it starts
     bool _batch_fetching = false;
     bool _batch_fetch_skip = false;
-    std::string _license_prompt;      // family whose modal is open
-    std::vector<std::string> _license_queue;
-    std::function<void()> _license_then;
-    std::function<void()> _license_declined;
-    std::string _license_model_id;    // the pick it downloads
-    std::string _license_detector_id;
-    bool _license_tick = false;
+    OwnWeightsPicker _own_weights;    // weights files Spirula does not download
 
     // Batch processing. The queue is data; the driver is advance_batch(), so a
     // running task is an ordinary dataset / training / meshing job, shown by
@@ -1490,9 +1482,13 @@ private:
     // Last frame's phase: a run is recorded, and its --finish-command started,
     // as it ends.
     TrainRunner::Phase _seen_phase = TrainRunner::Phase::Idle;
+    // Last frame's TrainRunner::loads_ready(): each finished parse records its folders.
+    unsigned _seen_loads = 0;
     // Where a pick of each kind last landed, so a session opens where the last
     // one left off rather than at the home directory.
     std::map<std::string, std::string> _dialog_dirs;
+    static constexpr size_t kMaxDatasetFolders = 50;
+    std::vector<DatasetFolders> _dataset_folders;
     std::string _colmap_exe = "colmap";
     std::string _ffmpeg_exe = "ffmpeg";
 
@@ -1555,8 +1551,7 @@ private:
     // in the wild. Declared once here; the run normalizes what it writes.
     bool _flip_found_masks = false;
     // What a folder of photos does on its way into the dataset. The default
-    // gives the dataset an images/ of its own, which is what makes it open
-    // again without image_dir being named by hand.
+    // keeps an images/ copy inside the dataset so it stays self-contained.
     PhotoImport _photo_import = PhotoImport::ConvertJpeg;
 
     // "Clear this project's data": what the modal is about to delete, listed

@@ -707,26 +707,26 @@ bool parse_mask_shapes(const std::string& spec, std::vector<MaskShape>& out,
     return true;
 }
 
-std::string format_mask_shapes(const std::vector<MaskShape>& shapes) {
+std::string format_mask_shapes(const std::vector<MaskShape>& shapes, bool exact) {
     std::string out;
     char buf[96];
     for (const MaskShape& s : shapes) {
         std::string piece = s.remove ? "-" : "";
         if (s.kind == MaskShape::Kind::Bezier) {
-            // A handle is dragged by a fraction of a pixel; four places lose that at 8K.
             piece += "bezier ";
             for (size_t i = 0; i < s.pts.size(); i++)
-                append_printf(piece, "%s%.5f", i ? "," : "", s.pts[i]);
+                append_printf(piece, exact ? "%s%.9g" : "%s%.5f", i ? "," : "", s.pts[i]);
         } else if (s.kind == MaskShape::Kind::Path || s.kind == MaskShape::Kind::Stroke) {
             const bool stroke = s.kind == MaskShape::Kind::Stroke;
             piece += stroke ? "stroke " : "path ";
-            if (stroke) append_printf(piece, "%.5f,%.5f", s.rx, s.ry);
+            if (stroke) append_printf(piece, exact ? "%.9g,%.9g" : "%.5f,%.5f", s.rx, s.ry);
             for (size_t i = 0; i < s.pts.size(); i++) {
-                std::snprintf(buf, sizeof buf, "%s%.4f", i || stroke ? "," : "", s.pts[i]);
+                std::snprintf(buf, sizeof buf, exact ? "%s%.9g" : "%s%.4f",
+                              i || stroke ? "," : "", s.pts[i]);
                 piece += buf;
             }
         } else {
-            append_printf(piece, "%s %.4f,%.4f,%.4f,%.4f",
+            append_printf(piece, exact ? "%s %.9g,%.9g,%.9g,%.9g" : "%s %.4f,%.4f,%.4f,%.4f",
                           s.kind == MaskShape::Kind::Rect ? "rect" : "ellipse",
                           s.cx, s.cy, s.rx, s.ry);
         }
@@ -1075,7 +1075,7 @@ namespace {
 namespace fs = std::filesystem;
 
 bool is_image_file(const fs::path& p) {
-    if (image_discovery::generated_cache(p)) return false;
+    if (image_discovery::generated_cache(p) || image_discovery::is_hidden(p)) return false;
     std::string e = p.extension().string();
     for (char& c : e) c = (char)std::tolower((unsigned char)c);
     return e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".bmp" ||
@@ -1123,7 +1123,7 @@ std::map<std::string, std::vector<std::string>> group_frames_by_camera(
              root, fs::directory_options::skip_permission_denied |
                        fs::directory_options::follow_directory_symlink, ec), end;
          !ec && it != end; it.increment(ec)) {
-        if (image_discovery::skip_cache(it)) continue;
+        if (image_discovery::skip_ignored(it)) continue;
         if (!it->is_regular_file(ec) || !is_image_file(it->path())) continue;
         const std::string at = it->path().lexically_normal().generic_string();
         if (std::any_of(skips.begin(), skips.end(),

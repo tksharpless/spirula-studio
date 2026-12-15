@@ -5,6 +5,7 @@
 
 #include "app/gui/GuiAppShared.h"
 #include "checkpoint/SplatFormats.h"
+#include "data/ImageDiscovery.h"
 #include "data/SparseEdit.h"
 #include "i18n/catalog/Dataset.h"
 #include "i18n/catalog/Gui.h"
@@ -41,12 +42,14 @@ static std::string lower_ext(const fs::path& p) {
 // A file the viewer opens: by extension, or a splat file in another format
 // (SPZ, SOG, a SOG's meta.json) by its content.
 static bool is_viewable_file(const std::string& path) {
+    if (image_discovery::is_hidden(path)) return false;
     const std::string ext = lower_ext(path);
     return std::find(kViewableExtensions.begin(), kViewableExtensions.end(), ext) != kViewableExtensions.end() ||
            spirula::sniff_splat_format(path).has_value();
 }
 
 static bool is_image_ext(const fs::path& p) {
+    if (image_discovery::is_hidden(p)) return false;
     std::string e = p.extension().string();
     for (auto& c : e) c = (char)std::tolower((unsigned char)c);
     return e == ".jpg" || e == ".jpeg" || e == ".png" || e == ".webp" ||
@@ -386,6 +389,7 @@ const char* GuiApp::dir_key(PickAction a, FileDialog::Mode m) {
         case PickAction::BatchPresetFile:
         case PickAction::BatchDatasetPresetFile:
         case PickAction::BatchMeshPresetFile: return "preset";
+        case PickAction::OwnWeights:        return "weights";
         case PickAction::MaskModelFile:
         case PickAction::ConfigPath:
         case PickAction::None:              return "";
@@ -426,6 +430,9 @@ void GuiApp::handle_dialog_result(const std::vector<std::string>& paths) {
             break;
         case PickAction::ResumeRun:
             open_resume(path);
+            break;
+        case PickAction::OwnWeights:
+            _own_weights.picked(path);
             break;
         case PickAction::SourceImages:
         case PickAction::SourceVideo:
@@ -499,9 +506,12 @@ void GuiApp::handle_dialog_result(const std::vector<std::string>& paths) {
             _parse_dirty = true;
             break;
         case PickAction::ConfigPath: {
+            if (path.empty()) break;
             const TrainConfig before = _cfg;
             apply_path_pick(_cfg, _cfg_ui, _pick_field, path);
-            if (!parse_settings_equal(before, _cfg)) _parse_dirty = true;
+            if (!parse_settings_equal(before, _cfg) ||
+                (_pick_field == "image_dir" && _runner.phase() == TrainRunner::Phase::LoadError))
+                _parse_dirty = true;
             break;
         }
         case PickAction::SourceLut:

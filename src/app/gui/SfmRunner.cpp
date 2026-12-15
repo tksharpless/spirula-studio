@@ -26,14 +26,13 @@
 #include "i18n/catalog/Sfm.h"
 #endif
 
+#include "app/OwnWeights.h"
 #if defined(SS_TOOL_SFM) && defined(SS_HAVE_FLEXGLUE) && SS_HAVE_FLEXGLUE
-#include "app/ModelLicenses.h"
-#include "flexglue/model/Fetch.h"
+#include "flexglue/model/Variants.h"
 #endif
 #if defined(SS_TOOL_SFM) && defined(SS_HAVE_ALIKED) && SS_HAVE_ALIKED
 #include "aliked/model/Fetch.h"
 #include "loma/Loma.h"
-#include "loma/model/Fetch.h"
 #include "app/gui/FetchSource.h"
 #include "nn/io/Fetch.h"
 #endif
@@ -141,40 +140,13 @@ bool has_model(const fs::path& sparse) {
 
 }  // namespace
 
-std::vector<PendingDownload> sfm_feature_downloads(int features, int matcher) {
-    std::vector<PendingDownload> out;
+std::vector<std::string> sfm_fetched_weights(int features, int matcher) {
+    std::vector<std::string> out;
 #if defined(SS_TOOL_SFM) && defined(SS_HAVE_ALIKED) && SS_HAVE_ALIKED
-    auto take = [&](const nn::FetchFile& f) {
-        const std::string dest = nn::cached_path(f);
-        if (!file_is_cached(dest, f.bytes)) out.push_back(pending_download(f));
-    };
-    auto want_aliked = [&](const char* id) {
-        if (const aliked::ModelSource* src = aliked::find_model_source(id)) take(src->onnx);
-    };
-    auto want_loma = [&](const std::string& id) {
-        if (const loma::ModelSource* src = loma::find_model_source(id)) take(src->onnx);
-    };
-#if defined(SS_HAVE_FLEXGLUE) && SS_HAVE_FLEXGLUE
-    if (matcher == 2) {
-        app::register_model_licenses();
-        namespace dm = spirula::i18n::msg::dataset;
-        register_license_info(flexglue::kLicenseFamily, &dm::license_flexglue_title,
-                              &dm::license_flexglue_terms);
-        take(flexglue::kCheckpoint);
-    }
-#endif
-    if (features <= 0) return out;
-
-    const std::string f = sfm_pick(kSfmFeatures, features);
-    if (f.rfind("loma", 0) == 0) {
-        // Three files, not one: the detector is shared, the descriptor follows
-        // the variant, and the matcher is only wanted if it is selected.
-        want_loma("loma-dad");
-        want_loma(loma::descriptor_for_matcher(f));
-        if (matcher == 1) want_loma(f);
-    } else {
-        want_aliked(f.c_str());
-        if (matcher == 1) want_aliked("aliked-lightglue");
+    const std::string f = features > 0 ? sfm_pick(kSfmFeatures, features) : "";
+    if (f.rfind("aliked", 0) == 0) {
+        out.push_back(f);
+        if (matcher == 1) out.push_back("aliked-lightglue");
     }
 #else
     (void)features;
@@ -183,7 +155,53 @@ std::vector<PendingDownload> sfm_feature_downloads(int features, int matcher) {
     return out;
 }
 
+bool sfm_weights_missing(const std::string& id) {
+#if defined(SS_TOOL_SFM) && defined(SS_HAVE_ALIKED) && SS_HAVE_ALIKED
+    const aliked::ModelSource* src = aliked::find_model_source(id);
+    return src && app::own_weights_path(id).empty() &&
+           !file_is_cached(nn::cached_path(src->onnx), src->onnx.bytes);
+#else
+    (void)id;
+    return false;
+#endif
+}
+
+std::vector<PendingDownload> sfm_feature_downloads(int features, int matcher) {
+    std::vector<PendingDownload> out;
+#if defined(SS_TOOL_SFM) && defined(SS_HAVE_ALIKED) && SS_HAVE_ALIKED
+    for (const std::string& id : sfm_fetched_weights(features, matcher))
+        if (sfm_weights_missing(id))
+            out.push_back(pending_download(aliked::find_model_source(id)->onnx));
+#else
+    (void)features;
+    (void)matcher;
+#endif
+    return out;
+}
+
+std::vector<std::string> sfm_own_weights(int features, int matcher) {
+    std::vector<std::string> out;
+#if defined(SS_TOOL_SFM) && defined(SS_HAVE_LOMA) && SS_HAVE_LOMA
+    const std::string f = features > 0 ? sfm_pick(kSfmFeatures, features) : "";
+    // A bundle chosen for the matcher fills the other two, so it is asked first.
+    if (f.rfind("loma", 0) == 0) {
+        if (matcher == 1) out.push_back(f);
+        out.push_back(loma::descriptor_for_matcher(f));
+        out.push_back("loma-dad");
+    }
+#if defined(SS_HAVE_FLEXGLUE) && SS_HAVE_FLEXGLUE
+    if (matcher == 2) out.push_back(flexglue::kModelId);
+#endif
+#else
+    (void)features;
+    (void)matcher;
+#endif
+    return out;
+}
+
 bool sfm_features_cached(int features, int matcher) {
+    for (const std::string& id : sfm_own_weights(features, matcher))
+        if (app::own_weights_path(id).empty()) return false;
     return sfm_feature_downloads(features, matcher).empty();
 }
 
@@ -202,7 +220,7 @@ SfmRunner::~SfmRunner() {
     if (_worker.joinable()) _worker.join();
 }
 
-void SfmRunner::start(const SfmJob& job, RunFilms films) {
+void SfmRunner::start(const SfmJob& job, RunFilms films, MaskRecordDraft mask_draft) {
     if (_state.load() == State::Running) return;
     if (_worker.joinable()) _worker.join();
     _cancel = false;
@@ -235,10 +253,11 @@ void SfmRunner::start(const SfmJob& job, RunFilms films) {
         _live = job;
     }
     _state = State::Running;
-    _worker = std::thread([this, job, sweep = std::move(sweep)] {
+    _worker = std::thread([this, job = job, sweep = std::move(sweep),
+                           mask_draft = std::move(mask_draft)]() mutable {
         if (const std::string err = sweep_sfm_intermediates(sweep); !err.empty())
             log(err, false);
-        run(job);
+        run(std::move(job), std::move(mask_draft));
     });
 }
 
@@ -548,24 +567,7 @@ void SfmRunner::append_lens_rows(const SfmJob& job, const PrepResult& prep, sfm:
     };
     const std::vector<LensRow> rows =
         lens_rows(job.prep.inputs, job.prep.pano, job.camera_model, photos, job.camera_mode == 2);
-    std::map<std::string, std::optional<FactoryFit>> fits;
-    const FactoryLookup factory = [&](const PrepInput& in, const LensRow& r) -> const FactoryFit* {
-        const bool packed = !in.is_video && in.packed_lenses >= 2 && r.track >= 0;
-        const bool photo = !packed && !in.is_video && !r.group.first.empty();
-        if (!photo && !packed && (r.track < 0 || !in.is_video)) return nullptr;
-        const std::string path = photo ? r.group.first : packed ? first_packed_photo(in.path) : in.path;
-        if (path.empty()) return nullptr;
-        const int track = photo ? kPhotoTrack : r.track;
-        const std::string key = path + '\n' + std::to_string(track) + '\n' + r.model;
-        auto it = fits.find(key);
-        if (it == fits.end()) {
-            FactoryFit f;
-            it = fits.emplace(key, fit_factory_lens(path, track, r.model, f)
-                                       ? std::optional<FactoryFit>(f)
-                                       : std::nullopt).first;
-        }
-        return it->second ? &*it->second : nullptr;
-    };
+    const FactoryLookup factory = factory_lookup_now();
     auto dir_of = [&](const LensRow& r) {
         return (r.prefix.empty() ? fs::path(prep.image_dir) : fs::path(prep.image_dir) / r.prefix)
             .string();
@@ -908,7 +910,7 @@ std::vector<std::string> SfmRunner::recon_args(const SfmJob& job,
     return argv;
 }
 
-void SfmRunner::run(SfmJob job) {
+void SfmRunner::run(SfmJob job, MaskRecordDraft mask_draft) {
     std::optional<sfm::resume::WorkspaceLock> workspace_lock;
     auto fail = [&](const std::string& why) {
         workspace_lock.reset();
@@ -947,7 +949,7 @@ void SfmRunner::run(SfmJob job) {
         DatasetPlan plan = plan_dataset(plan_job(job), prior, rec, req);
         if (!req.redo_frames && plan[Step::Frames].ask && !plan[Step::Frames].can_keep)
             return fail(spirula::i18n::msg::dataset::rerun_section_help.get());
-        StepRecorder record(ws.string(), rec);
+        StepRecorder record(ws.string(), rec, std::move(mask_draft));
         auto say = [&](Step s) {
             for (const std::string& l : plan_log_lines(s, plan[s], ws.string()))
                 log(l, /*detail=*/false);
@@ -1002,7 +1004,7 @@ void SfmRunner::run(SfmJob job) {
                 apply_masks_plan(plan[Step::Masks], p);
                 say(Step::Masks);
                 if (makes(plan[Step::Masks].act))
-                    record.begin(Step::Masks, masks_fields(p));
+                    record.begin_masks(p);
             };
             const StepFields asked = frames_fields(job.prep);
             auto done = [&](Stage s, const PrepJob& p) {
@@ -1279,6 +1281,8 @@ void SfmRunner::run(SfmJob job) {
 
         if (reads_photos_in_place(job.prep.inputs, job.prep.photo_import))
             log(fmt(lmsg::photos_referenced_in_place, {prep.image_dir_cfg}));
+        write_record_folders(ws.string(),
+                             {prep.image_dir_cfg, prep.mask_dir_cfg, prep.mask_dir_flipped});
 
         workspace_lock.reset();
         set_stage(Stage::Finishing, lmsg::stage_done.get());

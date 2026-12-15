@@ -270,8 +270,15 @@ inline bool sequential_pairing(const SfmReconSettings& j) {
 }
 
 // What a learned frontend still has to fetch, in order; empty for SIFT with
-// brute force, and empty once both artifacts are cached.
+// brute force, and empty once both artifacts are cached or chosen.
 std::vector<PendingDownload> sfm_feature_downloads(int features, int matcher);
+// The downloadable models it reads (ALIKED, LightGlue), which a chosen file
+// can stand in for, and whether one has neither a file chosen nor its download.
+std::vector<std::string> sfm_fetched_weights(int features, int matcher);
+bool sfm_weights_missing(const std::string& id);
+// The weights files it reads that the user brings (LoMa, FlexGlue), chosen or not.
+std::vector<std::string> sfm_own_weights(int features, int matcher);
+// Everything downloaded and every own file chosen.
 bool sfm_features_cached(int features, int matcher);
 
 class SfmRunner {
@@ -285,7 +292,7 @@ public:
 
     // `films` are the screen's picture reels, null for a caller with no
     // screen; they outlive the run.
-    void start(const SfmJob& job, RunFilms films = {});
+    void start(const SfmJob& job, RunFilms films = {}, MaskRecordDraft mask_draft = {});
     // Replace the settings no stage has read yet, so the screen's masking and
     // reconstruction options stay live while an earlier stage works. The
     // inputs, the output folder and the frame settings define the run and are
@@ -349,7 +356,7 @@ public:
     bool not_metric() const { return _not_metric.load(); }
 
 private:
-    void run(SfmJob job);
+    void run(SfmJob job, MaskRecordDraft mask_draft);
     // The three parts of update(), applied where the run reaches them.
     void take_reconstruction(SfmJob& job);
     void take_masking(PrepJob& prep);

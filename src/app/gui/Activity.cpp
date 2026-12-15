@@ -39,17 +39,21 @@ bool GuiApp::toasts_quiet() const {
 }
 
 void GuiApp::poll_toasts() {
-    // A dataset run ending: which runner ran it says where to read the outcome.
+    // A dataset run ending: clear stale folder overrides and notify.
     const bool busy = dataset_busy();
-    if (_toast_dataset_busy && !busy && !toasts_quiet()) {
+    if (_toast_dataset_busy && !busy) {
         auto report = [&](auto& runner) {
             using State = typename std::decay_t<decltype(runner)>::State;
             if (runner.state() == State::Done) {
                 const std::string dir = runner.dataset_dir();
-                _toasts.push(Toasts::Kind::Done, i18n::format(dmsg::done_at, {leaf(dir)}), dir,
-                             [this] { request_screen(Screen::NewDataset); }, dir);
-            } else if (runner.state() == State::Failed) {
-                _toasts.push(Toasts::Kind::Error, i18n::format(dmsg::failed, {runner.error()}), {},
+                forget_dataset_folders(dir);
+                if (!toasts_quiet())
+                    _toasts.push(Toasts::Kind::Done,
+                                 i18n::format(dmsg::done_at, {leaf(dir)}), dir,
+                                 [this] { request_screen(Screen::NewDataset); }, dir);
+            } else if (runner.state() == State::Failed && !toasts_quiet()) {
+                _toasts.push(Toasts::Kind::Error,
+                             i18n::format(dmsg::failed, {runner.error()}), {},
                              [this] { request_screen(Screen::NewDataset); });
             }
         };
@@ -196,8 +200,7 @@ void GuiApp::draw_activity_popup() {
             // a model that a step of the dataset run needs.
             go = [this] {
                 const bool model = _download.state() == FileDownload::State::Running ||
-                                   _geom_download.running() || _feat_download.running() ||
-                                   _dense_download.state() == FileDownload::State::Running;
+                                   _geom_download.running() || _feat_download.running();
                 if (model) {
                     request_screen(Screen::NewDataset);
                 } else {

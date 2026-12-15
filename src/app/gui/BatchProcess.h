@@ -185,8 +185,13 @@ struct BatchCapabilities {
     std::function<bool(const std::string&, const std::string&)> mask_model_ready;
     // Does it read the text prompt? BiRefNet needs none, and runs without one.
     std::function<bool(const std::string&)> mask_model_prompted;
+    // Does it read MaskSettings::classes instead (MaskModelKind::Classes)?
+    std::function<bool(const std::string&)> mask_model_classes;
     std::function<bool(const std::string&)> geometry_model_ready;
     std::function<bool(const std::string&)> dense_model_ready;   // by DenseConfig::checkpoint
+    // For a mask, geometry or dense model: the name of one whose weights file
+    // the user has yet to choose (app/OwnWeights.h), else empty.
+    std::function<std::string(const std::string&)> own_weights_missing;
 };
 
 // Check one row. `all`/`index` are for the checks that are about the list

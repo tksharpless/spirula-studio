@@ -170,11 +170,13 @@ struct CheckpointData {
     size_t means = kNoRange, quats = kNoRange, scales = kNoRange, opacity = kNoRange, dc = kNoRange;
     size_t sh = kNoRange, values = kNoRange, bounds = kNoRange;
     size_t bg = kNoRange, bg_base = kNoRange, matrix = kNoRange, bg_count = 0;
+    size_t score = kNoRange;
+    bool refinement_score = false;
 
     int64_t chunk_rows() const {
         // Both quantization layouts restart on a 256-splat boundary.
         return std::max<size_t>(256, spirula::kFileBufferBytes /
-            (spirula::splat_ply_row_floats(basis) * sizeof(float)) / 256 * 256);
+            ((spirula::splat_ply_row_floats(basis) + int(refinement_score)) * sizeof(float)) / 256 * 256);
     }
 
     int bg_height(int height) const {
@@ -183,7 +185,9 @@ struct CheckpointData {
 
     uint64_t writer_bytes(int height) const {
         const size_t rows = size_t(std::min(splats, chunk_rows()));
-        const size_t ply = rows * (spirula::splat_ply_row_floats(basis) * sizeof(float) + sizeof(int64_t));
+        const size_t row_bytes = (spirula::splat_ply_row_floats(basis) + int(refinement_score)) * sizeof(float);
+        const size_t ply = rows * (row_bytes + sizeof(int64_t) +
+                                   (refinement_score ? sizeof(float2) : 0));
         // RGB, predictor and encoder storage, including vector growth and encoded bytes.
         const uint64_t h = bg == kNoRange ? 0 : bg_height(height);
         const uint64_t webp = uint64_t{64} * h * (2 * h);
@@ -232,12 +236,13 @@ static void validate_height(int height) {
         throw std::runtime_error("background_export_height must be in [1, 8192]");
 }
 
-static Capture describe_checkpoint(bool full) {
+static Capture describe_checkpoint(bool full, bool refinement_score = false) {
     auto& s = engine();
     Capture capture;
     auto& d = capture.data;
     d.primitive = s.primitive;
     d.splats = s.cur_num_splats;
+    d.refinement_score = refinement_score;
     const size_t n = size_t(d.splats);
     const int k = s.num_sh;
     d.basis = {0, s.sb_lobes};
@@ -255,6 +260,14 @@ static Capture describe_checkpoint(bool full) {
         d.members.push_back({std::move(slot.name), slot.dtype_tag});
     }
 
+    if (refinement_score && n) {
+        const auto& score = engine_refinement_score();
+        if (score.data_ptr()) {
+            if (score.size() < d.splats)
+                throw std::runtime_error("checkpoint: refinement score buffer is too small");
+            d.score = capture.view(score.data_ptr(), n);
+        }
+    }
     d.means = capture.view(s.world.means.data_ptr(), n);
     d.quats = capture.view(s.world.quats.data_ptr(), n);
     d.scales = capture.view(s.world.scales.data_ptr(), n);
@@ -347,16 +360,16 @@ static void write_ply(std::ostream& ply, const CheckpointData& d,
     const bool quant = d.quant, fpbo = d.fpbo;
     const int bits = d.sh_bits;
     const ShQuantAddr addr = sh_quant_addr((uint32_t)K, fpbo ? 0 : 256);
-    const int row_floats = spirula::splat_ply_row_floats(basis);
+    const int row_floats = spirula::splat_ply_row_floats(basis) + int(d.refinement_score);
     const int64_t chunk_rows = d.chunk_rows();
     const size_t max_rows = size_t(std::min(N, chunk_rows));
-    ply << spirula::splat_ply_header(0, basis, d.primitive, y_up, camera_hash, hints);
+    ply << spirula::splat_ply_header(0, basis, d.primitive, y_up, camera_hash, d.refinement_score, hints);
     const spirula::SplatYUp turn;
     std::vector<float3> h_means, h_scales, h_dc, h_sh;
     std::vector<float4> h_quats;
     std::vector<float> h_opacity, buf(max_rows * row_floats), writing(device ? buf.size() : 0);
     std::vector<uint8_t> h_values;
-    std::vector<float2> h_limits;
+    std::vector<float2> h_limits, h_score;
     std::vector<int64_t> indices(max_rows);
     std::future<void> pending;
     int64_t kept = 0;
@@ -370,6 +383,7 @@ static void write_ply(std::ostream& ply, const CheckpointData& d,
         const auto* scales = view(h_scales, d.scales, first, n);
         const auto* opacity = view(h_opacity, d.opacity, first, n);
         const auto* dc = view(h_dc, d.dc, first, n);
+        const auto* score = d.score != kNoRange ? view(h_score, d.score, first, n) : nullptr;
         const uint8_t* values = nullptr;
         const float2* limits = nullptr;
         const float3* sh = nullptr;
@@ -425,6 +439,7 @@ static void write_ply(std::ostream& ply, const CheckpointData& d,
                 row[p++] = opacity[i];
                 row[p++] = scales[i].x; row[p++] = scales[i].y; row[p++] = scales[i].z;
                 std::copy(quat, quat+4, row+p);
+                if (d.refinement_score) row[p+4] = score ? score[i].x : 0.0f;
             }
         }
         const auto write = [&ply, rows, row_floats](const float* data) {
@@ -444,7 +459,7 @@ static void write_ply(std::ostream& ply, const CheckpointData& d,
     if (pending.valid()) pending.get();
     // The fixed-width vertex count lets filtering finish in a single pass.
     ply.seekp(0);
-    ply << spirula::splat_ply_header(kept, basis, d.primitive, y_up, camera_hash, hints);
+    ply << spirula::splat_ply_header(kept, basis, d.primitive, y_up, camera_hash, d.refinement_score, hints);
 }
 
 static void write_checkpoint(const CheckpointData& d, const std::vector<const void*>* device,
@@ -506,7 +521,7 @@ void engine_save_checkpoint(std::string output_dir, bool full_dump, int step,
     validate_height(files.background_height);
     backend::device_synchronize();
     check_device_copy();
-    auto c = describe_checkpoint(full_dump);
+    auto c = describe_checkpoint(full_dump, files.refinement_score);
     c.data.state_json = _build_state_json(engine(), step, full_dump);
     write_checkpoint(c.data, &c.device, output_dir, files);
 }
@@ -518,7 +533,7 @@ CheckpointSubmission engine_try_save_checkpoint_async(
     validate_height(background_export_height);
     std::unique_lock<std::mutex> lock(engine_mutex);
     const auto sizing = [&] {
-        const auto c = describe_checkpoint(full_dump);
+        const auto c = describe_checkpoint(full_dump, files.refinement_score);
         return std::make_pair(c.data.bytes, c.data.writer_bytes(background_export_height));
     }();
     const auto [bytes, scratch] = sizing;
@@ -534,7 +549,7 @@ CheckpointSubmission engine_try_save_checkpoint_async(
     lock.lock();
     backend::device_synchronize();
     check_device_copy();
-    auto c = describe_checkpoint(full_dump);
+    auto c = describe_checkpoint(full_dump, files.refinement_score);
     const auto actual_scratch = c.data.writer_bytes(background_export_height);
     if (c.data.bytes != bytes || actual_scratch > scratch) {
         lock.unlock();
@@ -695,14 +710,17 @@ int engine_load_checkpoint(std::string input_dir, bool restore_projective_depth)
 }
 
 void engine_capture_model(EngineModelSnapshot& snap, int step, const std::string& spill_path,
-                          double projected_device_peak) {
+                          double projected_device_peak, bool refinement_score) {
     backend::device_synchronize();
     check_device_copy();
-    const Capture c = describe_checkpoint(false);
+    const Capture c = describe_checkpoint(false, refinement_score);
     const auto& ranges = c.data.ranges;
     const size_t bytes = c.data.bytes;
     snap.step = -1;
     snap.splats = engine().cur_num_splats;
+    snap.refinement_score = refinement_score;
+    snap.score_was_transformed = refinement_score &&
+        engine().optim.densify_sample_score.data_ptr() != nullptr;
     snap.ranges.clear();
     for (const auto& r : ranges) snap.ranges.push_back(r.bytes);
 
@@ -760,12 +778,20 @@ void engine_restore_model(const EngineModelSnapshot& snap) {
     EngineState& s = engine();
     backend::device_synchronize();
     const int64_t live = s.cur_num_splats;
+    const auto previous_score = s.optim.densify_sample_score;
     s.cur_num_splats = snap.splats;
     Capture c;
     try {
-        c = describe_checkpoint(false);
+        if (snap.refinement_score) {
+            if (snap.score_was_transformed)
+                s.optim.densify_sample_score.resize(PoolSlot::EngDensifySampleScore, s.max_num_splats);
+            else
+                s.optim.densify_sample_score = DeviceVector<float2>();
+        }
+        c = describe_checkpoint(false, snap.refinement_score);
     } catch (...) {
         s.cur_num_splats = live;
+        s.optim.densify_sample_score = previous_score;
         throw;
     }
     bool same = c.data.ranges.size() == snap.ranges.size();
@@ -782,6 +808,7 @@ void engine_restore_model(const EngineModelSnapshot& snap) {
     }
     if (!same) {
         s.cur_num_splats = live;
+        s.optim.densify_sample_score = previous_score;
         throw std::runtime_error("model snapshot: the engine's buffers changed since it was taken");
     }
     DevicePool::global().set_splat_counts(s.cur_num_splats, s.max_num_splats);
