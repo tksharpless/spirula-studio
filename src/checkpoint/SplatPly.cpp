@@ -118,12 +118,6 @@ PlyHeader read_header(std::istream& f) {
                     }
                 }
             }
-            if (tag == "spirula_view_ball") {
-                float b[4];
-                if (ss >> b[0] >> b[1] >> b[2] >> b[3] && b[3] > 0 &&
-                    std::isfinite(b[0] + b[1] + b[2] + b[3]))
-                    h.hints.balls.insert(h.hints.balls.end(), b, b + 4);
-            }
             if (const auto primitive = primitive_from_ply_comment(line))
                 h.primitive = *primitive;
         } else if (tok == "element") {
@@ -237,9 +231,6 @@ std::string splat_ply_header(int64_t vertices, const ColorBasis& basis,
         if (hints->has_up)
             h << "comment spirula_up " << hints->up[0] << " " << hints->up[1] << " "
               << hints->up[2] << "\n";
-        for (size_t i = 0; i + 3 < hints->balls.size(); i += 4)
-            h << "comment spirula_view_ball " << hints->balls[i] << " " << hints->balls[i + 1]
-              << " " << hints->balls[i + 2] << " " << hints->balls[i + 3] << "\n";
         h.precision(old);
     }
     h << "element vertex " << std::setfill('0') << std::setw(20) << vertices << "\n";
@@ -295,7 +286,7 @@ bool splat_ply_hints(const std::string& path, SplatViewHints& hints) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return false;
     PlyHeader h = read_header(f);
-    if (!h.hints.has_up && h.hints.balls.empty()) return false;
+    if (!h.hints.has_up) return false;
     hints = std::move(h.hints);
     return true;
 }

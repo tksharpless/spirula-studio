@@ -15,6 +15,7 @@
 
 #include "data/DatasetParser.h"
 #include "data/CameraWire.h"
+#include "data/GridBubble.h"
 
 #include <array>
 #include <atomic>
@@ -71,7 +72,10 @@ struct ViewerRenderConfig {
     bool orbit_navigation = true;
     bool focus_pivot = false;   // orbit about the camera-focus centre
     float up[3] = {0, 0, 1};    // the scene's up, normalized frame: what navigation turns about
-    std::vector<float> view_balls;   // the view volume, normalized frame: x, y, z, radius each
+    // The view volume, the dataset's frame, and that frame from the normalized
+    // one: x = M p, row-major 3 x 4; null without one.
+    std::shared_ptr<const dsparse::GridBubble> view_grid;
+    double view_grid_from[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     std::vector<dsparse::CameraWireSegment> held_out_cameras;
 };
 

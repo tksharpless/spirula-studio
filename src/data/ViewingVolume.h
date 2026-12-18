@@ -1,18 +1,12 @@
 #pragma once
 
-// The dataset's view volume: the union of the balls in its bubbles.ply,
-// dataset frame, which training writes once (build_viewing_volume) and
-// tools/bubbles/build_bubbles.py can build alike. The viewers can keep their
-// eye inside it; docs/notes/viewer-navigation.md.
+// Balls about the cameras: where the grid Bubble (data/GridBubble.h) samples
+// viewpoints, and bg_class_reg's volume. The viewers use the grid.
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
 #include <random>
-#include <sstream>
-#include <string>
 #include <vector>
 
 namespace dsparse {
@@ -22,98 +16,9 @@ struct ViewBall {
     double r = 0;
 };
 
-// An ASCII PLY with vertex properties x, y, z and radius, in any order; empty
-// when the file is missing or not that. `up`, when given, gets the dataset's
-// up from a "comment spirula_up" line, else stays as it was.
-inline std::vector<ViewBall> read_viewing_volume(const std::filesystem::path& path,
-                                                 double* up = nullptr, bool* has_up = nullptr) {
-    std::vector<ViewBall> out;
-    if (has_up) *has_up = false;
-    std::ifstream f(path, std::ios::binary);
-    std::string line;
-    if (!f || !std::getline(f, line) || line.rfind("ply", 0) != 0) return out;
-    long long count = -1;
-    bool ascii = false, in_vertex = false;
-    std::vector<std::string> props;
-    while (std::getline(f, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        std::istringstream s(line);
-        std::string word, a, b;
-        s >> word;
-        if (word == "format") { s >> a; ascii = a == "ascii"; }
-        else if (word == "comment" && s >> a && a == "spirula_up") {
-            double u[3];
-            if (s >> u[0] >> u[1] >> u[2]) {
-                const double n = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
-                if (n > 1e-9 && std::isfinite(n)) {
-                    if (up) for (int k = 0; k < 3; k++) up[k] = u[k] / n;
-                    if (has_up) *has_up = true;
-                }
-            }
-        }
-        else if (word == "element") {
-            s >> a >> count;
-            in_vertex = a == "vertex";
-            if (!in_vertex) return out;
-        } else if (word == "property" && in_vertex) { s >> a >> b; props.push_back(b); }
-        else if (word == "end_header") break;
-    }
-    int at[4] = {-1, -1, -1, -1};
-    const char* names[4] = {"x", "y", "z", "radius"};
-    for (int k = 0; k < 4; k++)
-        for (size_t i = 0; i < props.size(); i++)
-            if (props[i] == names[k]) at[k] = (int)i;
-    if (!ascii || count <= 0 || at[0] < 0 || at[1] < 0 || at[2] < 0 || at[3] < 0) return out;
-    std::vector<double> row(props.size());
-    for (long long n = 0; n < count && std::getline(f, line); n++) {
-        std::istringstream s(line);
-        for (double& v : row) s >> v;
-        if (!s) return {};
-        ViewBall ball{{row[(size_t)at[0]], row[(size_t)at[1]], row[(size_t)at[2]]},
-                      row[(size_t)at[3]]};
-        if (std::isfinite(ball.c[0] + ball.c[1] + ball.c[2] + ball.r) && ball.r > 0)
-            out.push_back(ball);
-    }
-    return out;
-}
-
-// An eye put on the surface and rounded to float must not be moved again every
-// frame, which keeps the view re-rendering: this much of a radius out is in.
-constexpr double kVolumeSlack = 1e-4;
-inline double ball_gap(const ViewBall& ball, const double p[3]) {
-    const double dx = p[0] - ball.c[0], dy = p[1] - ball.c[1], dz = p[2] - ball.c[2];
-    return std::sqrt(dx*dx + dy*dy + dz*dz) - ball.r;
-}
-
-// Move `p` back into the union when it is outside; true when it moved. A step
-// from `from`, inside, goes onto the nearest ball holding `from`: the nearest
-// ball overall can flip frame to frame, and the eye with it. A jump, anywhere.
-inline bool keep_in_volume(const std::vector<ViewBall>& balls, double p[3],
-                           const double* from = nullptr) {
-    double best = INFINITY, best_held = INFINITY;
-    const ViewBall* closest = nullptr;
-    const ViewBall* held = nullptr;
-    const double step = from ? std::sqrt((p[0] - from[0]) * (p[0] - from[0]) +
-                                         (p[1] - from[1]) * (p[1] - from[1]) +
-                                         (p[2] - from[2]) * (p[2] - from[2]))
-                             : INFINITY;
-    for (const ViewBall& ball : balls) {
-        const double gap = ball_gap(ball, p);
-        if (gap <= ball.r * kVolumeSlack) return false;
-        if (gap < best) best = gap, closest = &ball;
-        if (step < ball.r && gap < best_held && ball_gap(ball, from) <= ball.r * kVolumeSlack)
-            best_held = gap, held = &ball;
-    }
-    if (held) best = best_held, closest = held;
-    if (!closest) return false;
-    const double scale = closest->r / (closest->r + best);
-    for (int k = 0; k < 3; k++) p[k] = closest->c[k] + (p[k] - closest->c[k]) * scale;
-    return true;
-}
-
 // The cameras' hull scaled about its centroid, plus `margin` times the 60th
 // percentile point-to-camera distance, covered by at most 64 balls; empty
-// without two cameras and some points. docs/notes/viewer-navigation.md.
+// without two cameras and some points. Sized by bg_sweet_scale and _margin.
 inline std::vector<ViewBall> build_viewing_volume(const std::vector<double>& cams,
                                                   const std::vector<double>& points,
                                                   double scale = 1.25, double margin = 0.1) {
@@ -214,33 +119,6 @@ inline std::vector<ViewBall> build_viewing_volume(const std::vector<double>& cam
             }
     }
     return out;
-}
-
-// The volume-weighted mean of the balls' centres: a pivot inside the union for
-// the volumes build_viewing_volume makes; false when there are none.
-inline bool viewing_volume_center(const std::vector<ViewBall>& balls, double c[3]) {
-    double w = 0, s[3] = {0, 0, 0};
-    for (const ViewBall& b : balls) {
-        const double v = b.r * b.r * b.r;
-        for (int k = 0; k < 3; k++) s[k] += v * b.c[k];
-        w += v;
-    }
-    if (!(w > 0)) return false;
-    for (int k = 0; k < 3; k++) c[k] = s[k] / w;
-    return true;
-}
-
-// The ASCII PLY read_viewing_volume reads, as text, with the dataset's up.
-inline std::string viewing_volume_ply(const std::vector<ViewBall>& balls, const double* up = nullptr) {
-    std::ostringstream ply;
-    ply.precision(7);
-    ply << "ply\nformat ascii 1.0\ncomment spirula viewing-volume bubbles, dataset frame\n";
-    if (up) ply << "comment spirula_up " << up[0] << ' ' << up[1] << ' ' << up[2] << "\n";
-    ply << "element vertex " << balls.size() << "\n"
-        << "property float x\nproperty float y\nproperty float z\n"
-        << "property float radius\nend_header\n";
-    for (const ViewBall& b : balls) ply << b.c[0] << ' ' << b.c[1] << ' ' << b.c[2] << ' ' << b.r << '\n';
-    return ply.str();
 }
 
 }  // namespace dsparse

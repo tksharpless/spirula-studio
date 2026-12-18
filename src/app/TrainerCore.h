@@ -10,6 +10,7 @@
 #include "engine/Engine.h"
 #include "core/ColorSpace.h"
 #include "data/DatasetParser.h"
+#include "data/GridBubble.h"
 #include "data/Json.h"
 #include "data/Region.h"
 #include "data/ResolutionSchedule.h"
@@ -321,17 +322,22 @@ public:
     std::shared_ptr<const RegionCameras> roi_cameras;
     // The parsers' up guess, training frame, which the dataset turns nowhere.
     float scene_up[3] = {0, 0, 1};
-    // The dataset's bubbles.ply, read or built and saved, and its balls in
-    // the training frame (x, y, z, radius each) for the models and viewers.
+    // bg_class_reg's balls, training frame (x, y, z, radius each).
     void adopt_viewing_volume();
-    std::vector<float> view_balls;
-    std::vector<float> bg_class_balls;   // the same, unless bg_sweet_* differ
+    std::vector<float> bg_class_balls;
     // Builds the dataset's bubble_grid.bin (data/GridBubble.h) beside it when
-    // there is none; one already there, built or by hand, is kept.
+    // there is none (one already there, built or by hand, is kept) and reads
+    // it into view_grid, the dataset's frame, for the models and viewers.
     void build_bubble_grid();
-    // The dataset's bubble_grid.bin (tools/bubbles/grid_bubble.py), training
-    // frame, laid out for the engine.
+    std::shared_ptr<const dsparse::GridBubble> view_grid;
+    // view_grid in the training frame, laid out for the engine.
     void adopt_bubble_grid();
+    // After training: view_grid grown through the space the trained splats
+    // show free, written to the run's bubble_grid.bin.
+    void refine_bubble_grid();
+    // Every photo, held-out ones too, in the dataset's frame; `scaled` once
+    // training's scale has been applied to ds.
+    std::vector<dsparse::BubbleCamera> all_bubble_cameras(bool scaled) const;
     void adopt_background_gate();
     std::vector<float> bubble_grid;
     // The whole seed cloud (parsed frame) and which of it the part owns, kept
@@ -367,6 +373,7 @@ public:
     // hooks are installed, and cc_ variants on the colour-corrected render.
     // Replaces the engine's DataManager, so it must run AFTER training.
     void eval(const std::function<void(const EvalProgress&)>& on_progress = {});
+    DatasetParserConfig eval_parser_config() const;
 
     // The seeds setup_engine() hands the engine, from the point cloud and/or
     // cfg.init_ply.

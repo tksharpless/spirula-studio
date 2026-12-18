@@ -23,13 +23,6 @@ void SplatTransform::place(SplatViewHints& hints) const {
         _T.rotate(d, o);
         for (int k = 0; k < 3; k++) hints.up[k] = (float)o[k];
     }
-    for (size_t i = 0; i + 3 < hints.balls.size(); i += 4) {
-        const double c[3] = {hints.balls[i], hints.balls[i + 1], hints.balls[i + 2]};
-        double o[3];
-        _T.apply(c, o);
-        for (int k = 0; k < 3; k++) hints.balls[i + k] = (float)o[k];
-        hints.balls[i + 3] = (float)(hints.balls[i + 3] * _T.s);
-    }
 }
 
 void SplatTransform::apply(float mean[3], float quat[4], float log_scale[3],

@@ -139,6 +139,14 @@ void engine_copy_distortion_to_host(
 }
 
 
+void engine_set_opacities_from_host(TorchTensorView opacities) {
+    auto& dv = engine().world.opacities;
+    if (dv.data_ptr() == nullptr || std::get<0>(opacities) == 0) return;
+    const size_t n = std::min<size_t>(dv.size(), (size_t)std::get<2>(opacities)[0]);
+    backend::memcpy_sync(dv.data_ptr(), (const void*)std::get<0>(opacities), n * sizeof(float),
+                         backend::MemcpyKind::HostToDevice);
+}
+
 void engine_copy_splats_to_host(
     TorchTensorView means,
     TorchTensorView quats,

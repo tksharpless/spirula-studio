@@ -669,6 +669,10 @@ void engine_copy_distortion_to_host(
     TorchTensorView out_depth_dist  // [C, H, W, 1] float32, CPU, optional
 );
 
+// Replaces the splats' opacity logits, [max_num_splats] float, from the host:
+// for renders that weigh them differently, the caller restoring them after.
+void engine_set_opacities_from_host(TorchTensorView opacities);
+
 void engine_copy_splats_to_host(
     TorchTensorView means,
     TorchTensorView quats,
@@ -885,11 +889,9 @@ struct CheckpointExport {
     bool y_up = false;             // PLY in SuperSplat's Y-up convention
     bool background_y_up = false;  // background.webp upright as SuperSplat shows the Y-up PLY
     std::string region_camera_hash;
-    // For the PLY's viewers, training frame: the scene's up, and the viewing
-    // volume's balls (x, y, z, radius each).
+    // For the PLY's viewers, training frame: the scene's up.
     bool has_up = false;
     float up[3] = {0, 0, 1};
-    std::vector<float> view_balls;
     bool refinement_score = false;
 };
 

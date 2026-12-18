@@ -6,6 +6,7 @@
 #include "core/DistanceTransform.h"
 #include "core/Parallel.h"
 #include "data/DatasetParser.h"
+#include "data/Json.h"
 #include "data/ViewingVolume.h"
 
 #include <algorithm>
@@ -16,10 +17,13 @@
 #include <cstdio>
 #include <fstream>
 #include <limits>
+#include <functional>
+#include <map>
 #include <numeric>
 #include <random>
 #include <sstream>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace dsparse {
@@ -119,6 +123,30 @@ bool project(const BubbleCamera& c, const V3& x, double& u, double& v, double& r
     return u >= 0 && u < c.width && v >= 0 && v < c.height;
 }
 
+// The unit direction, world frame, of pixel (u, v) of photo c.
+bool unproject(const BubbleCamera& c, double u, double v, V3& out) {
+    double d[3];
+    if (c.model == 3) {
+        const double lon = (u / c.width - 0.5) * 2 * kPi, lat = (v / c.height - 0.5) * kPi;
+        d[0] = std::cos(lat) * std::sin(lon), d[1] = std::sin(lat), d[2] = std::cos(lat) * std::cos(lon);
+    } else {
+        const double x = (u - c.cx) / c.fx, y = (v - c.cy) / c.fy;
+        if (c.model == 1 || c.model == 2) {
+            const double r = std::hypot(x, y);
+            const double th = c.model == 1 ? r : 2.0 * std::asin(std::min(0.5 * r, 1.0));
+            const double s = r > 1e-12 ? std::sin(th) / r : 1.0;
+            d[0] = x * s, d[1] = y * s, d[2] = std::cos(th);
+        } else {
+            d[0] = x, d[1] = y, d[2] = 1;
+        }
+    }
+    const double n = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (!(n > 0)) return false;
+    // Rows of r are the camera's axes, so the world direction is r^T d.
+    for (int a = 0; a < 3; a++) out[a] = (c.r[a] * d[0] + c.r[3 + a] * d[1] + c.r[6 + a] * d[2]) / n;
+    return true;
+}
+
 double half_fov(const BubbleCamera& c) {
     if (c.model == 3) return kPi / 2;
     const double r = 0.5 * c.width / std::max(c.fx, 1e-9);
@@ -208,6 +236,15 @@ std::vector<float> sq_dist_to(const Grid& g, const Mask& set) {
         }, workers(), 64);
     }
     return d;
+}
+
+// Outside on the grid's faces, so the surface closes where the grid ends.
+void clear_border(const Grid& g, Mask& m) {
+    for (int i = 0; i < g.n[0]; i++)
+        for (int j = 0; j < g.n[1]; j++)
+            for (int k = 0; k < g.n[2]; k++)
+                if (i == 0 || j == 0 || k == 0 || i == g.n[0] - 1 || j == g.n[1] - 1 || k == g.n[2] - 1)
+                    m[(size_t)g.at(i, j, k)] = 0;
 }
 
 Mask dilate(const Grid& g, const Mask& m, double r) {
@@ -575,11 +612,46 @@ GridBubble build_grid_bubble(const std::vector<BubbleCamera>& cams, const std::v
     Mask inside(N);
     for (size_t c = 0; c < N; c++) inside[c] = field[c] >= p.keep;
     const double rs = p.smooth * spacing / cell;
-    if (rs >= 1) inside = erode(g, dilate(g, dilate(g, erode(g, inside, rs), rs), rs), rs);
+    if (rs >= 1) inside = dilate(g, erode(g, inside, rs), rs);
     if (p.around > 0) {
-        const Mask by_cams = dilate(g, stood, p.around * spacing / cell);
+        // The photographer's walk: each photo joined to its nearest few within
+        // `walk` spacings, where no solid cell lies between, then thickened.
+        Mask path = stood;
+        std::vector<V3> Cc(nc);
+        for (size_t i = 0; i < nc; i++) {
+            const V3 a = to_grid(C[i]);
+            for (int t = 0; t < 3; t++) Cc[i][t] = (a[t] - lo[t]) / cell;
+        }
+        const double reach = p.walk * spacing;
+        for (size_t i = 0; i < nc; i++) {
+            std::vector<std::pair<double, size_t>> nbrs;
+            for (size_t j = 0; j < nc; j++) {
+                const double d = norm(sub(C[i], C[j]));
+                if (j != i && d > same && d <= reach) nbrs.push_back({d, j});
+            }
+            const size_t k = std::min<size_t>(nbrs.size(), 4);
+            std::partial_sort(nbrs.begin(), nbrs.begin() + (std::ptrdiff_t)k, nbrs.end());
+            for (size_t m = 0; m < k; m++) {
+                const V3 d = sub(Cc[nbrs[m].second], Cc[i]);
+                const double L = norm(d);
+                std::vector<int64_t> cells;
+                bool clear = true;
+                for (double s = 0; s <= L && clear; s += 0.5) {
+                    int ijk[3];
+                    for (int t = 0; t < 3; t++) ijk[t] = std::clamp((int)std::floor(Cc[i][t] + d[t] * s / L), 0, g.n[t] - 1);
+                    const int64_t c = g.at(ijk[0], ijk[1], ijk[2]);
+                    clear = !blocked[(size_t)c];
+                    cells.push_back(c);
+                }
+                if (clear)
+                    for (int64_t c : cells) path[(size_t)c] = 1;
+            }
+        }
+        const Mask by_cams = dilate(g, path, p.around * spacing / cell);
         for (size_t c = 0; c < N; c++) inside[c] |= by_cams[c];
     }
+    // Closed after the walk is added, so its tube and the rest meet smoothly.
+    if (rs >= 1) inside = erode(g, dilate(g, inside, rs), rs);
     for (size_t c = 0; c < N; c++) inside[c] &= !blocked[c];
     // Only pieces holding cameras are kept, each as it is: joining them opens
     // doorways, which is left to the pass after training.
@@ -594,6 +666,7 @@ GridBubble build_grid_bubble(const std::vector<BubbleCamera>& cams, const std::v
         for (size_t c = 0; c < N; c++) inside[c] = lab[c] && has[(size_t)lab[c]];
         say(log, "%d pieces hold cameras", pieces);
     }
+    clear_border(g, inside);
 
     Mask outside(N);
     for (size_t c = 0; c < N; c++) outside[c] = !inside[c];
@@ -615,6 +688,692 @@ GridBubble build_grid_bubble(const std::vector<BubbleCamera>& cams, const std::v
         for (int b = 0; b < 3; b++) out.axes[a * 3 + b] = E[a][b];
     }
     out.cell = cell;
+    return out;
+}
+
+BubbleDepth points_depth(const BubbleCamera& c, const std::vector<double>& pts, int long_side) {
+    BubbleDepth d;
+    const double k = long_side / (double)std::max({c.width, c.height, 1});
+    d.w = std::max(1, (int)std::lround(c.width * k)), d.h = std::max(1, (int)std::lround(c.height * k));
+    d.range.assign((size_t)d.w * d.h, INFINITY);
+    double u, v, r;
+    for (size_t i = 0; i + 2 < pts.size(); i += 3)
+        if (project(c, {pts[i], pts[i + 1], pts[i + 2]}, u, v, r)) {
+            const int x = std::min((int)(u * k), d.w - 1), y = std::min((int)(v * k), d.h - 1);
+            float& s = d.range[(size_t)y * d.w + x];
+            s = std::min(s, (float)r);
+        }
+    return d;
+}
+
+// Large planes in the photos' surfaces, and the gaps in them (doorways,
+// windows, glazing, mirrors): those the walk between photos taken one after
+// another passes through open full width, the rest close.
+struct PanelMarks {
+    Mask solid, open;
+    int panels = 0, closed = 0, opened = 0;
+};
+
+PanelMarks panel_gaps(const GridBubble& pre, const Grid& g, const std::vector<BubbleCamera>& cams,
+                      const std::vector<BubbleDepth>& depths, const std::vector<V3>& C, double spacing,
+                      const std::vector<std::pair<V3, V3>>& steps, const GridRefineParams& p) {
+    const size_t N = (size_t)g.size(), nc = cams.size();
+    const double cell = pre.cell;
+    PanelMarks out;
+    out.solid.assign(N, 0), out.open.assign(N, 0);
+    auto cross = [](const V3& a, const V3& b) {
+        return V3{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+    };
+    auto unit = [](V3 a) {
+        const double n = norm(a);
+        for (double& x : a) x /= n > 0 ? n : 1;
+        return a;
+    };
+    auto cell_of = [&](const V3& x, int64_t& c) {
+        int ijk[3];
+        for (int a = 0; a < 3; a++) {
+            const double t = (dot3(pre.axes + 3 * a, x.data()) - pre.origin[a]) / cell;
+            if (!(t >= 0 && t < g.n[a])) return false;
+            ijk[a] = (int)t;
+        }
+        c = g.at(ijk[0], ijk[1], ijk[2]);
+        return true;
+    };
+
+    // Surface points, every second pixel, with normals fitted to the 5 x 5
+    // pixels about them, facing the photo; only where that patch is flat.
+    struct Pt { V3 x, n; };
+    std::vector<std::vector<Pt>> per(nc);
+    spirula::parallel_for((int64_t)nc, [&](int64_t lo, int64_t hi) {
+        for (int64_t k = lo; k < hi; k++) {
+            const BubbleCamera& cam = cams[(size_t)k];
+            const BubbleDepth& dm = depths[(size_t)k];
+            if (dm.w < 2 || dm.range.size() != (size_t)dm.w * dm.h) continue;
+            const double sx = cam.width / (double)dm.w, sy = cam.height / (double)dm.h;
+            auto at = [&](int x, int y, V3& P) {
+                const float r = dm.range[(size_t)y * dm.w + x];
+                V3 d;
+                if (!std::isfinite(r) || r <= 0 || !unproject(cam, (x + 0.5) * sx, (y + 0.5) * sy, d)) return -1.0;
+                for (int a = 0; a < 3; a++) P[a] = C[(size_t)k][a] + r * d[a];
+                return (double)r;
+            };
+            for (int y = 2; y + 2 < dm.h; y += 2)
+                for (int x = 2; x + 2 < dm.w; x += 2) {
+                    V3 P, Q, m{0, 0, 0};
+                    const double r = at(x, y, P);
+                    if (r <= 0) continue;
+                    std::vector<V3> win;
+                    for (int dy = -2; dy <= 2; dy++)
+                        for (int dx = -2; dx <= 2; dx++) {
+                            const double q = at(x + dx, y + dy, Q);
+                            if (q > 0 && std::fabs(q - r) <= 0.1 * r) win.push_back(Q);
+                        }
+                    if (win.size() < 20) continue;
+                    for (const V3& w : win)
+                        for (int a = 0; a < 3; a++) m[a] += w[a] / win.size();
+                    double cov[9] = {};
+                    for (const V3& w : win)
+                        for (int a = 0; a < 3; a++)
+                            for (int b = 0; b < 3; b++) cov[a * 3 + b] += (w[a] - m[a]) * (w[b] - m[b]);
+                    // The least spread: the greatest of trace - cov, by power steps.
+                    const double tr = cov[0] + cov[4] + cov[8];
+                    V3 n{0.577, 0.577, 0.577};
+                    for (int it = 0; it < 30; it++) {
+                        V3 t;
+                        for (int a = 0; a < 3; a++)
+                            t[a] = tr * n[a] - (cov[a * 3] * n[0] + cov[a * 3 + 1] * n[1] + cov[a * 3 + 2] * n[2]);
+                        n = unit(t);
+                    }
+                    double least = 0;
+                    for (int a = 0; a < 3; a++)
+                        least += n[a] * (cov[a * 3] * n[0] + cov[a * 3 + 1] * n[1] + cov[a * 3 + 2] * n[2]);
+                    if (!(tr > 0) || least > 0.03 * tr) continue;
+                    if (dot3(n.data(), sub(C[(size_t)k], P).data()) < 0) n = {-n[0], -n[1], -n[2]};
+                    per[(size_t)k].push_back({P, n});
+                }
+        }
+    }, workers());
+    std::vector<Pt> pts;
+    for (auto& v : per) pts.insert(pts.end(), v.begin(), v.end()), v.clear(), v.shrink_to_fit();
+    if (pts.size() < 1000) return out;
+
+    // Directions: normals folded to one side, counted on a lattice of the
+    // sphere, peaks kept down to half a percent of the points.
+    const V3 ref = unit({0.3141, 0.5926, 0.7419});
+    auto fold = [&](V3 n) { return dot3(n.data(), ref.data()) < 0 ? V3{-n[0], -n[1], -n[2]} : n; };
+    const int Q = 24;
+    auto key = [&](const V3& n) {
+        return (int64_t)std::lround(n[0] * Q + Q) * 4096 + (int64_t)std::lround(n[1] * Q + Q) * 64 +
+               (int64_t)std::lround(n[2] * Q + Q);
+    };
+    std::unordered_map<int64_t, double> hist;
+    for (const Pt& q : pts) hist[key(fold(q.n))] += 1;
+    auto smooth_at = [&](int64_t k, int reach) {
+        const int a = (int)(k / 4096), b = (int)(k / 64 % 64), c = (int)(k % 64);
+        double s = 0;
+        for (int i = -reach; i <= reach; i++)
+            for (int j = -reach; j <= reach; j++)
+                for (int l = -reach; l <= reach; l++) {
+                    const auto it = hist.find((int64_t)(a + i) * 4096 + (b + j) * 64 + (c + l));
+                    if (it != hist.end()) s += it->second;
+                }
+        return s;
+    };
+    std::vector<std::pair<double, V3>> peaks;
+    for (const auto& [k, v] : hist) {
+        const double here = smooth_at(k, 1);
+        if (here < 0.005 * pts.size()) continue;
+        const int a = (int)(k / 4096), b = (int)(k / 64 % 64), c = (int)(k % 64);
+        bool top = true;
+        for (int i = -2; i <= 2 && top; i++)
+            for (int j = -2; j <= 2 && top; j++)
+                for (int l = -2; l <= 2 && top; l++) {
+                    const int64_t o = (int64_t)(a + i) * 4096 + (b + j) * 64 + (c + l);
+                    if (o != k && hist.count(o) && (smooth_at(o, 1) > here || (smooth_at(o, 1) == here && o < k)))
+                        top = false;
+                }
+        if (top) peaks.push_back({here, unit({(a - Q) / (double)Q, (b - Q) / (double)Q, (c - Q) / (double)Q})});
+    }
+    std::sort(peaks.begin(), peaks.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+    // Walls only, within 30 degrees of upright: a gap in a floor, a ceiling or
+    // a ledge says nothing about where a viewer may stand.
+    const V3 up = unit({pre.up[0], pre.up[1], pre.up[2]});
+    std::vector<V3> dirs;
+    const double near12 = std::cos(12 * kPi / 180);
+    for (const auto& pk : peaks) {
+        if (dirs.size() >= 24) break;
+        if (std::fabs(dot3(pk.second.data(), up.data())) > 0.5) continue;
+        V3 m{0, 0, 0};
+        for (const Pt& q : pts) {
+            const V3 f = fold(q.n);
+            if (dot3(f.data(), pk.second.data()) >= std::cos(6 * kPi / 180))
+                for (int a = 0; a < 3; a++) m[a] += f[a];
+        }
+        const V3 n = unit(m);
+        bool dup = false;
+        for (const V3& d : dirs) dup |= std::fabs(dot3(d.data(), n.data())) > std::cos(10 * kPi / 180);
+        if (!dup) dirs.push_back(n);
+        if (p.debug) {
+            char buf[160];
+            std::snprintf(buf, sizeof buf, "peak %.0f points at (%.2f, %.2f, %.2f) -> (%.2f, %.2f, %.2f)%s", pk.first,
+                          pk.second[0], pk.second[1], pk.second[2], n[0], n[1], n[2], dup ? " dup" : "");
+            p.debug->push_back(buf);
+        }
+    }
+    if (p.debug) p.debug->push_back("points " + std::to_string(pts.size()) + ", peaks " + std::to_string(peaks.size()));
+
+    // Planes: peaks in offset along each direction. A plane's surface
+    // drawn on a raster of cells; gaps in it are what closing that raster
+    // by `panel_close` spacings adds.
+    const double R = p.panel_close * spacing / cell;
+    const double min_cells = std::pow(p.panel_min * spacing / cell, 2);
+    std::vector<std::pair<int, int>> disc;
+    const int Ri = (int)std::ceil(R);
+    for (int dy = -Ri; dy <= Ri; dy++)
+        for (int dx = -Ri; dx <= Ri; dx++)
+            if (dx * dx + dy * dy <= R * R) disc.push_back({dx, dy});
+    for (const V3& n : dirs) {
+        std::vector<double> off;
+        for (const Pt& q : pts)
+            if (std::fabs(dot3(q.n.data(), n.data())) >= near12) off.push_back(dot3(q.x.data(), n.data()));
+        if (off.size() < 1000) continue;
+        const auto [mn, mx] = std::minmax_element(off.begin(), off.end());
+        const double h = 0.5 * cell, lo = *mn;
+        const int nb = (int)std::min<double>((*mx - lo) / h + 1, 1 << 20);
+        std::vector<double> hb((size_t)nb, 0), sm((size_t)nb, 0);
+        for (double o : off) hb[(size_t)std::clamp((int)((o - lo) / h), 0, nb - 1)] += 1;
+        for (int i = 0; i < nb; i++) sm[(size_t)i] = hb[(size_t)i] * 2 + (i ? hb[(size_t)i - 1] : 0) + (i + 1 < nb ? hb[(size_t)i + 1] : 0);
+        for (int i = 0; i < nb; i++) {
+            bool top = sm[(size_t)i] > 0;
+            for (int j = std::max(0, i - 4); j <= std::min(nb - 1, i + 4) && top; j++)
+                top = j == i || sm[(size_t)j] < sm[(size_t)i] || (sm[(size_t)j] == sm[(size_t)i] && j > i);
+            if (!top) continue;
+            const double d = lo + (i + 0.5) * h;
+            // In-plane axes, and the raster over the plane's points.
+            const V3 u = unit(std::fabs(n[2]) < 0.9 ? cross(n, {0, 0, 1}) : cross(n, {1, 0, 0}));
+            const V3 v = cross(n, u);
+            std::vector<std::pair<double, double>> uv;
+            for (const Pt& q : pts)
+                if (std::fabs(dot3(q.x.data(), n.data()) - d) <= 0.75 * cell &&
+                    std::fabs(dot3(q.n.data(), n.data())) >= near12)
+                    uv.push_back({dot3(q.x.data(), u.data()), dot3(q.x.data(), v.data())});
+            if ((double)uv.size() < min_cells) continue;
+            double u0 = INFINITY, v0 = INFINITY, u1 = -INFINITY, v1 = -INFINITY;
+            for (const auto& [a, b] : uv) u0 = std::min(u0, a), u1 = std::max(u1, a), v0 = std::min(v0, b), v1 = std::max(v1, b);
+            const int nu = (int)std::min((u1 - u0) / cell + 1, 2048.0), nv = (int)std::min((v1 - v0) / cell + 1, 2048.0);
+            std::vector<int> hits((size_t)nu * nv, 0);
+            for (const auto& [a, b] : uv)
+                hits[(size_t)std::min((int)((b - v0) / cell), nv - 1) * nu + std::min((int)((a - u0) / cell), nu - 1)]++;
+            Mask cover((size_t)nu * nv);
+            int64_t covered = 0;
+            for (size_t c = 0; c < cover.size(); c++) covered += cover[c] = hits[c] >= 2;
+            if ((double)covered < min_cells) continue;
+            // Closed: dilated, then eroded with the raster's border counted as
+            // covered, so a gap open at the edge (a doorway) closes too.
+            Mask dil((size_t)nu * nv, 0), closed((size_t)nu * nv, 1);
+            for (int y = 0; y < nv; y++)
+                for (int x = 0; x < nu; x++) {
+                    if (!cover[(size_t)y * nu + x]) continue;
+                    for (const auto& [dx, dy] : disc) {
+                        const int X = x + dx, Y = y + dy;
+                        if (X >= 0 && X < nu && Y >= 0 && Y < nv) dil[(size_t)Y * nu + X] = 1;
+                    }
+                }
+            for (int y = 0; y < nv; y++)
+                for (int x = 0; x < nu; x++) {
+                    if (dil[(size_t)y * nu + x]) continue;
+                    for (const auto& [dx, dy] : disc) {
+                        const int X = x + dx, Y = y + dy;
+                        if (X >= 0 && X < nu && Y >= 0 && Y < nv) closed[(size_t)Y * nu + X] = 0;
+                    }
+                }
+            // Gaps, 4-connected.
+            std::vector<int> lab((size_t)nu * nv, 0);
+            int count = 0;
+            for (size_t c0 = 0; c0 < lab.size(); c0++) {
+                if (!closed[c0] || cover[c0] || lab[c0]) continue;
+                lab[c0] = ++count;
+                std::vector<size_t> stack{c0};
+                while (!stack.empty()) {
+                    const size_t c = stack.back();
+                    stack.pop_back();
+                    const int x = (int)(c % nu), y = (int)(c / nu);
+                    const int nx[4] = {x - 1, x + 1, x, x}, ny[4] = {y, y, y - 1, y + 1};
+                    for (int t = 0; t < 4; t++) {
+                        if (nx[t] < 0 || nx[t] >= nu || ny[t] < 0 || ny[t] >= nv) continue;
+                        const size_t o = (size_t)ny[t] * nu + nx[t];
+                        if (closed[o] && !cover[o] && !lab[o]) lab[o] = count, stack.push_back(o);
+                    }
+                }
+            }
+            if (!count) {
+                out.panels++;
+                continue;
+            }
+            // A step of the walk through the plane, landing in a gap or beside one.
+            std::vector<uint8_t> walked((size_t)count + 1, 0);
+            for (const auto& [A, B] : steps) {
+                const double sa = dot3(A.data(), n.data()) - d, sb = dot3(B.data(), n.data()) - d;
+                if (!(sa * sb < 0)) continue;
+                V3 X;
+                for (int a = 0; a < 3; a++) X[a] = A[a] + (B[a] - A[a]) * sa / (sa - sb);
+                const int x = (int)std::floor((dot3(X.data(), u.data()) - u0) / cell);
+                const int y = (int)std::floor((dot3(X.data(), v.data()) - v0) / cell);
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++)
+                        if (x + dx >= 0 && x + dx < nu && y + dy >= 0 && y + dy < nv)
+                            walked[(size_t)lab[(size_t)(y + dy) * nu + x + dx]] = 1;
+            }
+            walked[0] = 0;
+            // A gap wider than the panel itself is more likely open space
+            // between things that happen to line up: left alone.
+            std::vector<int64_t> size((size_t)count + 1, 0);
+            for (int l : lab) size[(size_t)l]++;
+            for (int l = 1; l <= count; l++)
+                if (size[(size_t)l] > covered) walked[(size_t)l] = 2;
+            out.panels++;
+            if (p.debug) {
+                std::vector<int64_t> area((size_t)count + 1, 0);
+                std::vector<double> cu((size_t)count + 1, 0), cv((size_t)count + 1, 0);
+                for (int y = 0; y < nv; y++)
+                    for (int x = 0; x < nu; x++)
+                        if (const int l = lab[(size_t)y * nu + x]) area[(size_t)l]++, cu[(size_t)l] += x, cv[(size_t)l] += y;
+                std::string s = "panel n (" + std::to_string(n[0]) + ", " + std::to_string(n[1]) + ", " +
+                                std::to_string(n[2]) + ") d " + std::to_string(d) + ", " + std::to_string(covered) +
+                                " cells covered";
+                for (int l = 1; l <= count; l++)
+                    if (walked[(size_t)l] || area[(size_t)l] * cell * cell >= 0.25 * spacing * spacing * 25) {
+                        const double a = u0 + (cu[(size_t)l] / area[(size_t)l] + 0.5) * cell, b = v0 + (cv[(size_t)l] / area[(size_t)l] + 0.5) * cell;
+                        V3 X;
+                        for (int k = 0; k < 3; k++) X[k] = n[k] * d + u[k] * a + v[k] * b;
+                        char buf[200];
+                        std::snprintf(buf, sizeof buf, "; gap %s %lld cells at (%.2f, %.2f, %.2f)",
+                                      walked[(size_t)l] == 2 ? "left" : walked[(size_t)l] ? "OPEN" : "closed",
+                                      (long long)area[(size_t)l], X[0], X[1], X[2]);
+                        s += buf;
+                    }
+                p.debug->push_back(s);
+            }
+            for (int l = 1; l <= count; l++)
+                if (walked[(size_t)l] < 2) (walked[(size_t)l] ? out.opened : out.closed)++;
+            // Marked in the grid: a closed gap a cell thick, an open one
+            // through the clearance on both sides.
+            const double reach = p.clearance * spacing + cell;
+            for (int y = 0; y < nv; y++)
+                for (int x = 0; x < nu; x++) {
+                    const int l = lab[(size_t)y * nu + x];
+                    if (!l || walked[(size_t)l] == 2) continue;
+                    const bool open = walked[(size_t)l];
+                    const double span = open ? reach : 0.5 * cell;
+                    for (int sy = 0; sy < 2; sy++)
+                        for (int sx = 0; sx < 2; sx++)
+                            for (double t = -span; t <= span + 1e-9; t += 0.5 * cell) {
+                                const double a = u0 + (x + 0.25 + 0.5 * sx) * cell, b = v0 + (y + 0.25 + 0.5 * sy) * cell;
+                                V3 X;
+                                for (int k = 0; k < 3; k++) X[k] = n[k] * (d + t) + u[k] * a + v[k] * b;
+                                int64_t c;
+                                if (cell_of(X, c)) (open ? out.open : out.solid)[(size_t)c] = 1;
+                            }
+                }
+        }
+    }
+    for (size_t c = 0; c < N; c++)
+        if (out.open[c]) out.solid[c] = 0;
+    return out;
+}
+
+GridBubble refine_grid_bubble(const GridBubble& pre, const std::vector<BubbleCamera>& cams,
+                              const std::vector<BubbleDepth>& depths, const GridRefineParams& p,
+                              std::vector<std::string>* log) {
+    const size_t nall = cams.size();
+    const size_t nc = p.photos > 0 ? std::min(p.photos, nall) : nall;
+    if (pre.empty() || nc < 2 || depths.size() != nall) return pre;
+    const Grid g{{pre.n[0], pre.n[1], pre.n[2]}};
+    const size_t N = (size_t)g.size();
+    const double cell = pre.cell;
+    auto to_g = [&](const V3& x) {
+        V3 r;
+        for (int a = 0; a < 3; a++) r[a] = (dot3(pre.axes + 3 * a, x.data()) - pre.origin[a]) / cell;
+        return r;
+    };
+    std::vector<V3> C(nall);
+    for (size_t i = 0; i < nall; i++) C[i] = {cams[i].c[0], cams[i].c[1], cams[i].c[2]};
+    double spread = 0;
+    for (const auto& c : C) spread = std::max(spread, norm(sub(c, C[0])));
+    const double same = 1e-6 * std::max(spread, 1e-12);
+    std::vector<double> nn(nc, INFINITY);
+    spirula::parallel_for((int64_t)nc, [&](int64_t lo, int64_t hi) {
+        for (int64_t i = lo; i < hi; i++)
+            for (size_t j = 0; j < nc; j++) {
+                const double d = norm(sub(C[(size_t)i], C[j]));
+                if (d > same) nn[(size_t)i] = std::min(nn[(size_t)i], d);
+            }
+    }, workers(), 16);
+    std::nth_element(nn.begin(), nn.begin() + (std::ptrdiff_t)(nc / 2), nn.end());
+    const double spacing = std::isfinite(nn[nc / 2]) ? nn[nc / 2] : cell;
+
+    // A sightline per pixel to the first surface: cells crossed are free, the
+    // last hit. Short ones, the surer, are also counted apart to decide alone.
+    std::vector<std::atomic<uint32_t>> ends(N), passes(N), close_ends(N), close_passes(N);
+    for (size_t c = 0; c < N; c++) ends[c] = 0, passes[c] = 0, close_ends[c] = 0, close_passes[c] = 0;
+    const double close_r = p.close * spacing / cell;   // in cells
+    std::atomic<int64_t> rays{0};
+    spirula::parallel_for((int64_t)nall, [&](int64_t klo, int64_t khi) {
+        for (int64_t k = klo; k < khi; k++) {
+            const BubbleCamera& cam = cams[(size_t)k];
+            const BubbleDepth& dm = depths[(size_t)k];
+            if (dm.w <= 0 || dm.range.size() != (size_t)dm.w * dm.h) continue;
+            const double sx = cam.width / (double)dm.w, sy = cam.height / (double)dm.h;
+            const V3 ag = to_g(C[(size_t)k]);
+            int64_t n = 0;
+            for (int y = 0; y < dm.h; y++)
+                for (int x = 0; x < dm.w; x++) {
+                    const float range = dm.range[(size_t)y * dm.w + x];
+                    V3 dir;
+                    if (!std::isfinite(range) || range <= 0 || !unproject(cam, (x + 0.5) * sx, (y + 0.5) * sy, dir))
+                        continue;
+                    n++;
+                    V3 end;
+                    for (int t = 0; t < 3; t++) end[t] = C[(size_t)k][t] + range * dir[t];
+                    const V3 bg = to_g(end);
+                    bool in = true;
+                    for (int t = 0; t < 3; t++) in &= bg[t] >= 0 && bg[t] < g.n[t];
+                    const V3 d = sub(bg, ag);
+                    const double L = norm(d);
+                    if (in) {
+                        const size_t e = (size_t)g.at((int)bg[0], (int)bg[1], (int)bg[2]);
+                        ends[e].fetch_add(1, std::memory_order_relaxed);
+                        if (L <= close_r) close_ends[e].fetch_add(1, std::memory_order_relaxed);
+                    }
+                    double t0 = 0, t1 = L - 1.5;
+                    for (int t = 0; t < 3 && t0 < t1; t++) {
+                        if (std::fabs(d[t]) < 1e-12) {
+                            if (ag[t] < 0 || ag[t] >= g.n[t]) t1 = -1;
+                            continue;
+                        }
+                        double s0 = (0 - ag[t]) / d[t] * L, s1 = (g.n[t] - ag[t]) / d[t] * L;
+                        if (s0 > s1) std::swap(s0, s1);
+                        t0 = std::max(t0, s0), t1 = std::min(t1, s1);
+                    }
+                    int64_t last = -1;
+                    for (double s = std::ceil(t0 / 0.5) * 0.5; s < t1; s += 0.5) {
+                        int ijk[3];
+                        bool ok = true;
+                        for (int t = 0; t < 3; t++) {
+                            ijk[t] = (int)std::floor(ag[t] + d[t] * s / L);
+                            ok &= ijk[t] >= 0 && ijk[t] < g.n[t];
+                        }
+                        if (!ok) continue;
+                        const int64_t c = g.at(ijk[0], ijk[1], ijk[2]);
+                        if (c != last) {
+                            passes[(size_t)c].fetch_add(1, std::memory_order_relaxed);
+                            if (s <= close_r) close_passes[(size_t)c].fetch_add(1, std::memory_order_relaxed);
+                        }
+                        last = c;
+                    }
+                }
+            rays += n;
+        }
+    }, workers());
+    say(log, "refine: %lld sightlines from %zu views, %zu photos, spacing %.3g", (long long)rays.load(), nall, nc,
+        spacing);
+    const std::vector<V3> views = C;
+    C.resize(nc);
+
+    Mask solid(N, 0), clear(N, 0), fill(N, 0), pre_in(N, 0), stood(N, 0);
+    for (const auto& c : C) {
+        const V3 a = to_g(c);
+        int ijk[3];
+        for (int t = 0; t < 3; t++) ijk[t] = std::clamp((int)a[t], 0, g.n[t] - 1);
+        stood[(size_t)g.at(ijk[0], ijk[1], ijk[2])] = 1;
+    }
+    // Room about each camera, even where a splat sits close, but not over the floor.
+    Mask by_cams = dilate(g, stood, std::max(0.5 * spacing / cell, 1.0));
+    Mask seen_solid(N);
+    for (size_t c = 0; c < N; c++) {
+        double e = ends[c], s = passes[c];
+        if (close_ends[c] + close_passes[c] >= p.close_count) e = close_ends[c], s = close_passes[c];
+        seen_solid[c] = e >= p.seen && e > p.solid * (e + s);
+    }
+    // The walk: each photo to the next where they stand close. Photos taken
+    // in stations (groups linked within 6 spacings, 8 or more a group) are
+    // also walked from each station to its nearest few in clear sight.
+    std::vector<std::pair<V3, V3>> steps;
+    for (size_t i = 0; i + 1 < nc; i++)
+        if (norm(sub(C[i + 1], C[i])) <= p.walk * spacing) steps.push_back({C[i], C[i + 1]});
+    Mask links(N, 0);
+    double station_gap = 0;
+    {
+        std::vector<size_t> root(nc);
+        std::iota(root.begin(), root.end(), size_t{0});
+        std::function<size_t(size_t)> find = [&](size_t i) { return root[i] == i ? i : root[i] = find(root[i]); };
+        for (size_t i = 0; i < nc; i++)
+            for (size_t j = i + 1; j < nc; j++)
+                if (norm(sub(C[i], C[j])) <= 6 * spacing) root[find(i)] = find(j);
+        std::map<size_t, std::vector<size_t>> groups;
+        for (size_t i = 0; i < nc; i++) groups[find(i)].push_back(i);
+        std::vector<size_t> sizes;
+        std::vector<V3> centre;
+        for (const auto& [r, m] : groups) {
+            sizes.push_back(m.size());
+            V3 c{0, 0, 0};
+            for (size_t i : m)
+                for (int a = 0; a < 3; a++) c[a] += C[i][a] / m.size();
+            centre.push_back(c);
+        }
+        std::nth_element(sizes.begin(), sizes.begin() + (std::ptrdiff_t)(sizes.size() / 2), sizes.end());
+        const size_t ns = centre.size();
+        if (ns >= 2 && sizes[sizes.size() / 2] >= 8) {
+            std::vector<double> nearest(ns, INFINITY);
+            for (size_t i = 0; i < ns; i++)
+                for (size_t j = 0; j < ns; j++)
+                    if (j != i) nearest[i] = std::min(nearest[i], norm(sub(centre[i], centre[j])));
+            std::vector<double> sorted = nearest;
+            std::nth_element(sorted.begin(), sorted.begin() + (std::ptrdiff_t)(ns / 2), sorted.end());
+            station_gap = sorted[ns / 2];
+            for (size_t i = 0; i < ns; i++) {
+                std::vector<std::pair<double, size_t>> by;
+                for (size_t j = 0; j < ns; j++)
+                    if (j != i && norm(sub(centre[i], centre[j])) <= 2 * station_gap)
+                        by.push_back({norm(sub(centre[i], centre[j])), j});
+                std::sort(by.begin(), by.end());
+                for (size_t m = 0; m < std::min<size_t>(by.size(), 3); m++) {
+                    const V3 a = to_g(centre[i]), b = to_g(centre[by[m].second]);
+                    const V3 d = sub(b, a);
+                    const double L = norm(d);
+                    std::vector<int64_t> cells;
+                    bool ok = true;
+                    for (double t = 0; t <= L && ok; t += 0.5) {
+                        int ijk[3];
+                        for (int k = 0; k < 3; k++) ijk[k] = std::clamp((int)std::floor(a[k] + d[k] * t / L), 0, g.n[k] - 1);
+                        const int64_t c = g.at(ijk[0], ijk[1], ijk[2]);
+                        ok = !seen_solid[(size_t)c];
+                        cells.push_back(c);
+                    }
+                    if (!ok) continue;
+                    for (int64_t c : cells) links[(size_t)c] = 1;
+                    steps.push_back({centre[i], centre[by[m].second]});
+                }
+            }
+            say(log, "refine: %zu stations, %.3g apart", ns, station_gap);
+        }
+    }
+    PanelMarks panels;
+    if (p.panels) {
+        panels = panel_gaps(pre, g, cams, depths, views, spacing, steps, p);
+        say(log, "refine: %d panels, %d gaps closed, %d walked through", panels.panels, panels.closed, panels.opened);
+    } else {
+        panels.solid.assign(N, 0), panels.open.assign(N, 0);
+    }
+    for (size_t c = 0; c < N; c++) {
+        solid[c] = seen_solid[c] || panels.solid[c];
+        panels.open[c] &= !solid[c];
+    }
+    // The floor: in each column along up, the top of the lowest solid with free
+    // space over it, median-filtered. The Bubble keeps its clearance above it even
+    // where grass or the like leaves few solid cells.
+    std::vector<int> floor_k;
+    int ua = -1, us = 1;
+    if (p.floor) {
+        const V3 up = unit({pre.up[0], pre.up[1], pre.up[2]});
+        double best = 0.95;
+        for (int a = 0; a < 3; a++) {
+            const double c = dot3(&pre.axes[a * 3], up.data());
+            if (std::fabs(c) > best) best = std::fabs(c), ua = a, us = c > 0 ? 1 : -1;
+        }
+    }
+    if (ua >= 0) {
+        const int a1 = (ua + 1) % 3, a2 = (ua + 2) % 3, nu = g.n[ua];
+        auto cell_at = [&](int i, int j, int h) {
+            int ijk[3];
+            ijk[a1] = i, ijk[a2] = j, ijk[ua] = us > 0 ? h : nu - 1 - h;
+            return (size_t)g.at(ijk[0], ijk[1], ijk[2]);
+        };
+        std::vector<int> raw((size_t)g.n[a1] * g.n[a2], -1);
+        for (int i = 0; i < g.n[a1]; i++)
+            for (int j = 0; j < g.n[a2]; j++)
+                for (int h = 0; h + 3 < nu; h++) {
+                    if (!solid[cell_at(i, j, h)]) continue;
+                    bool over = true;
+                    for (int d = 1; d <= 3; d++) {
+                        const size_t c = cell_at(i, j, h + d);
+                        over &= !solid[c] && passes[c] >= p.free;
+                    }
+                    if (over) {
+                        raw[(size_t)i * g.n[a2] + j] = h;
+                        break;
+                    }
+                }
+        floor_k.assign(raw.size(), -1);
+        const int r = std::max(2, (int)std::lround(p.smooth * spacing / cell));
+        for (int i = 0; i < g.n[a1]; i++)
+            for (int j = 0; j < g.n[a2]; j++) {
+                std::vector<int> v;
+                for (int di = -r; di <= r; di++)
+                    for (int dj = -r; dj <= r; dj++) {
+                        const int ii = i + di, jj = j + dj;
+                        if (ii >= 0 && jj >= 0 && ii < g.n[a1] && jj < g.n[a2] && raw[(size_t)ii * g.n[a2] + jj] >= 0)
+                            v.push_back(raw[(size_t)ii * g.n[a2] + jj]);
+                    }
+                if (v.size() * 4 < (size_t)(2 * r + 1) * (2 * r + 1)) continue;
+                std::nth_element(v.begin(), v.begin() + (std::ptrdiff_t)(v.size() / 2), v.end());
+                const int f = v[v.size() / 2];
+                floor_k[(size_t)i * g.n[a2] + j] = f;
+            }
+        // Small gaps in it, where little was seen, take their neighbours' floor.
+        for (int pass = 0; pass < 4 * r; pass++) {
+            std::vector<int> next = floor_k;
+            for (int i = 0; i < g.n[a1]; i++)
+                for (int j = 0; j < g.n[a2]; j++) {
+                    if (floor_k[(size_t)i * g.n[a2] + j] >= 0) continue;
+                    std::vector<int> v;
+                    for (int di = -1; di <= 1; di++)
+                        for (int dj = -1; dj <= 1; dj++) {
+                            const int ii = i + di, jj = j + dj;
+                            if (ii >= 0 && jj >= 0 && ii < g.n[a1] && jj < g.n[a2] && floor_k[(size_t)ii * g.n[a2] + jj] >= 0)
+                                v.push_back(floor_k[(size_t)ii * g.n[a2] + jj]);
+                        }
+                    if (v.size() < 3) continue;
+                    std::nth_element(v.begin(), v.begin() + (std::ptrdiff_t)(v.size() / 2), v.end());
+                    next[(size_t)i * g.n[a2] + j] = v[v.size() / 2];
+                }
+            floor_k.swap(next);
+        }
+        // A dip below the floor around, as a reflection makes, is raised to it.
+        {
+            const int R = 4 * r;
+            std::vector<int> raised = floor_k;
+            for (int i = 0; i < g.n[a1]; i++)
+                for (int j = 0; j < g.n[a2]; j++) {
+                    if (floor_k[(size_t)i * g.n[a2] + j] < 0) continue;
+                    std::vector<int> v;
+                    for (int di = -R; di <= R; di += 2)
+                        for (int dj = -R; dj <= R; dj += 2) {
+                            const int ii = i + di, jj = j + dj;
+                            if (ii >= 0 && jj >= 0 && ii < g.n[a1] && jj < g.n[a2] && floor_k[(size_t)ii * g.n[a2] + jj] >= 0)
+                                v.push_back(floor_k[(size_t)ii * g.n[a2] + jj]);
+                        }
+                    std::nth_element(v.begin(), v.begin() + (std::ptrdiff_t)(v.size() / 2), v.end());
+                    raised[(size_t)i * g.n[a2] + j] = std::max(floor_k[(size_t)i * g.n[a2] + j], v[v.size() / 2] - 1);
+                }
+            floor_k.swap(raised);
+        }
+        int found = 0;
+        for (int f : floor_k) found += f >= 0;
+        say(log, "refine: floor under %.0f%% of the columns", 100.0 * found / (double)floor_k.size());
+    }
+    const auto to_solid = sq_dist_to(g, solid);
+    Mask first(N);
+    for (size_t c = 0; c < N; c++) first[c] = pre.sdf[c] < 0;
+    // Grown near the first Bubble, and between stations along the links.
+    Mask within = dilate(g, first, p.grow * spacing / cell);
+    if (station_gap > 0) {
+        const Mask along = dilate(g, links, 0.25 * station_gap / cell);
+        for (size_t c = 0; c < N; c++) within[c] |= along[c];
+    }
+    const double margin = std::max(p.clearance * spacing / cell, 1.0);
+    for (size_t c = 0; c < N; c++) {
+        clear[c] = to_solid[c] >= margin * margin;
+        if (ua >= 0) {
+            int ijk[3];
+            g.ijk((int64_t)c, ijk[0], ijk[1], ijk[2]);
+            const int f = floor_k[(size_t)ijk[(ua + 1) % 3] * g.n[(ua + 2) % 3] + ijk[(ua + 2) % 3]];
+            const int h = us > 0 ? ijk[ua] : g.n[ua] - 1 - ijk[ua];
+            if (f >= 0 && h <= f + margin) clear[c] = by_cams[c] = 0;
+        }
+        fill[c] = passes[c] >= p.free && clear[c] && within[c];
+        // The first Bubble only where some sightline reached: never behind a
+        // floor or a wall the photos only saw from the front.
+        pre_in[c] = pre.sdf[c] < 0 && ((clear[c] && passes[c] > 0) || by_cams[c]);
+        panels.open[c] &= passes[c] > 0 || by_cams[c];
+    }
+    // For research: SS_REFINE_MASKS=<file> saves sightlines through and ending in each cell, and its flags.
+    if (const char* mp = std::getenv("SS_REFINE_MASKS")) {
+        std::FILE* f = std::fopen(mp, "wb");
+        if (f) {
+            std::vector<uint8_t> b(N);
+            for (size_t c = 0; c < N; c++) b[c] = (uint8_t)std::min<uint32_t>(passes[c], 255);
+            std::fwrite(b.data(), 1, N, f);
+            for (size_t c = 0; c < N; c++) b[c] = (uint8_t)std::min<uint32_t>(ends[c], 255);
+            std::fwrite(b.data(), 1, N, f);
+            for (size_t c = 0; c < N; c++) b[c] = solid[c] | (clear[c] << 1) | (fill[c] << 2) | (within[c] << 3) | (panels.solid[c] << 4);
+            std::fwrite(b.data(), 1, N, f);
+            std::fclose(f);
+        }
+    }
+    say(log, "refine: solid %.2f%%, free and clear %.2f%%", 100.0 * std::count(solid.begin(), solid.end(), 1) / (double)N,
+        100.0 * std::count(fill.begin(), fill.end(), 1) / (double)N);
+    // Opened to drop thin threads of sightlines, joined to the first Bubble
+    // less what lies too near a splat, then closed: one smooth surface.
+    const double rs = p.smooth * spacing / cell;
+    if (rs >= 1) fill = dilate(g, erode(g, fill, rs), rs);
+    Mask inside(N);
+    for (size_t c = 0; c < N; c++) inside[c] = fill[c] | pre_in[c] | panels.open[c];
+    if (rs >= 1) inside = erode(g, dilate(g, inside, rs), rs);
+    for (size_t c = 0; c < N; c++) inside[c] &= (clear[c] && passes[c] > 0) | by_cams[c] | panels.open[c];
+    {
+        int count;
+        const auto lab = label(g, inside, count);
+        std::vector<uint8_t> has((size_t)count + 1, 0);
+        for (size_t c = 0; c < N; c++)
+            if (stood[c]) has[(size_t)lab[c]] = 1;
+        has[0] = 0;
+        for (size_t c = 0; c < N; c++) inside[c] = lab[c] && has[(size_t)lab[c]];
+    }
+
+    clear_border(g, inside);
+    GridBubble out = pre;
+    out.step = 0;
+    Mask outside(N);
+    int64_t vol = 0, was = 0;
+    for (size_t c = 0; c < N; c++) outside[c] = !inside[c], vol += inside[c], was += pre.sdf[c] < 0;
+    const auto to_in = sq_dist_to(g, inside), to_out = sq_dist_to(g, outside);
+    for (size_t c = 0; c < N; c++) {
+        const float a = std::isfinite(to_in[c]) ? std::sqrt(to_in[c]) : 0.0f;
+        const float b = std::isfinite(to_out[c]) ? std::sqrt(to_out[c]) : 0.0f;
+        out.sdf[c] = (float)((a - b) * cell);
+    }
+    say(log, "refine: volume %.4g, was %.4g", (double)vol * cell * cell * cell, (double)was * cell * cell * cell);
     return out;
 }
 
@@ -677,6 +1436,191 @@ bool write_grid_bubble(const std::filesystem::path& path, const GridBubble& g) {
     std::error_code ec;
     std::filesystem::rename(tmp, path, ec);
     return !ec;
+}
+
+GridBubble read_grid_bubble(const std::filesystem::path& path) {
+    GridBubble g;
+    std::ifstream f(path, std::ios::binary);
+    std::string line;
+    if (!f || !std::getline(f, line)) return g;
+    JsonValue h;
+    try {
+        h = json_parse(line);
+    } catch (const std::exception&) {
+        return g;
+    }
+    const JsonValue* fmt = h.find("format");
+    if (!fmt || fmt->as_string() != "spirula-bubble-grid") return g;
+    auto vec = [](const JsonValue* v, double* out) {
+        if (!v || !v->is_array() || v->arr.size() != 3) return false;
+        for (int a = 0; a < 3; a++) out[a] = v->arr[(size_t)a].as_double(NAN);
+        return std::isfinite(out[0] + out[1] + out[2]);
+    };
+    double shape[3];
+    const JsonValue* axes = h.find("axes");
+    if (!vec(h.find("shape"), shape) || !vec(h.find("origin"), g.origin) || !axes ||
+        !axes->is_array() || axes->arr.size() != 3)
+        return g;
+    for (int a = 0; a < 3; a++)
+        if (!vec(&axes->arr[(size_t)a], g.axes + 3 * a)) return g;
+    if (!vec(h.find("up"), g.up)) g.up[0] = 0, g.up[1] = 0, g.up[2] = 1;
+    g.cell = h.get_double("cell", 0.0);
+    const double step = g.step = h.get_double("step", 0.0);
+    size_t n = 1;
+    for (int a = 0; a < 3; a++) {
+        if (!(shape[a] >= 2 && shape[a] < 1e5)) return g;
+        g.n[a] = (int)shape[a];
+        n *= (size_t)g.n[a];
+    }
+    if (!(g.cell > 0) || !(step > 0)) return g;
+    std::vector<int8_t> q(n);
+    if (!f.read(reinterpret_cast<char*>(q.data()), (std::streamsize)n)) return g;
+    g.sdf.resize(n);
+    for (size_t c = 0; c < n; c++) g.sdf[c] = (float)(q[c] * step);
+    return g;
+}
+
+double grid_distance(const GridBubble& g, const double x[3]) {
+    double beyond = 0, f[3];
+    int i0[3];
+    for (int a = 0; a < 3; a++) {
+        const double t = (dot3(g.axes + 3 * a, x) - g.origin[a]) / g.cell - 0.5;
+        const double c = std::clamp(t, 0.0, (double)(g.n[a] - 1));
+        beyond += (t - c) * (t - c);
+        i0[a] = std::min((int)std::floor(c), g.n[a] - 2);
+        f[a] = c - i0[a];
+    }
+    double d = 0;
+    for (int c = 0; c < 8; c++) {
+        const int o[3] = {c >> 2 & 1, c >> 1 & 1, c & 1};
+        double w = 1;
+        for (int a = 0; a < 3; a++) w *= o[a] ? f[a] : 1 - f[a];
+        if (w > 0)
+            d += w * g.sdf[((size_t)(i0[0] + o[0]) * g.n[1] + (size_t)(i0[1] + o[1])) * g.n[2] + (size_t)(i0[2] + o[2])];
+    }
+    return d + std::sqrt(beyond) * g.cell;
+}
+
+bool keep_in_grid(const GridBubble& g, double x[3]) {
+    if (g.empty()) return false;
+    double d = grid_distance(g, x);
+    if (d <= 0) return false;
+    // Down the gradient (central differences half a cell apart) onto the boundary.
+    for (int it = 0; it < 4 && d > 0; it++) {
+        const double h = 0.5 * g.cell;
+        double grad[3], n = 0;
+        for (int a = 0; a < 3; a++) {
+            double p[3] = {x[0], x[1], x[2]}, m[3] = {x[0], x[1], x[2]};
+            p[a] += h, m[a] -= h;
+            grad[a] = (grid_distance(g, p) - grid_distance(g, m)) / (2 * h);
+            n += grad[a] * grad[a];
+        }
+        n = std::sqrt(n);
+        if (n < 1e-9) break;
+        for (int a = 0; a < 3; a++) x[a] -= grad[a] / n * (d + 1e-3 * g.cell);
+        d = grid_distance(g, x);
+    }
+    if (d <= 0) return true;
+    // Where the stored distance has run out and is flat: the nearest inside cell's centre.
+    double gi[3], best = INFINITY;
+    for (int a = 0; a < 3; a++) gi[a] = (dot3(g.axes + 3 * a, x) - g.origin[a]) / g.cell - 0.5;
+    int c[3] = {-1, -1, -1};
+    for (int i = 0; i < g.n[0]; i++)
+        for (int j = 0; j < g.n[1]; j++)
+            for (int k = 0; k < g.n[2]; k++) {
+                if (g.sdf[((size_t)i * g.n[1] + j) * g.n[2] + k] >= 0) continue;
+                const double e = (i - gi[0]) * (i - gi[0]) + (j - gi[1]) * (j - gi[1]) + (k - gi[2]) * (k - gi[2]);
+                if (e < best) best = e, c[0] = i, c[1] = j, c[2] = k;
+            }
+    if (c[0] < 0) return true;
+    for (int t = 0; t < 3; t++) {
+        x[t] = 0;
+        for (int a = 0; a < 3; a++) x[t] += g.axes[3 * a + t] * (g.origin[a] + (c[a] + 0.5) * g.cell);
+    }
+    return true;
+}
+
+bool sweep_in_grid(const GridBubble& g, const double from[3], double x[3]) {
+    if (g.empty()) return false;
+    double a[3] = {from[0], from[1], from[2]}, b[3] = {x[0], x[1], x[2]};
+    auto gap = [](const double* p, const double* q) {
+        return std::sqrt((q[0] - p[0]) * (q[0] - p[0]) + (q[1] - p[1]) * (q[1] - p[1]) + (q[2] - p[2]) * (q[2] - p[2]));
+    };
+    if (grid_distance(g, a) > 0) return keep_in_grid(g, x);
+    for (int pass = 0; pass < 2; pass++) {
+        const int n = std::clamp((int)std::ceil(gap(a, b) / (0.5 * g.cell)), 1, 4000);
+        double last[3] = {a[0], a[1], a[2]}, out[3];
+        bool hit = false;
+        for (int s = 1; s <= n && !hit; s++) {
+            double q[3];
+            for (int k = 0; k < 3; k++) q[k] = a[k] + (b[k] - a[k]) * s / n;
+            if (grid_distance(g, q) > 0) hit = true, std::copy(q, q + 3, out);
+            else std::copy(q, q + 3, last);
+        }
+        if (!hit) {
+            std::copy(b, b + 3, x);
+            return pass > 0;
+        }
+        // The rest of the move, less its part into the boundary, from the last point inside.
+        const double h = 0.5 * g.cell;
+        double nrm[3], len = 0, into = 0;
+        for (int k = 0; k < 3; k++) {
+            double p[3] = {out[0], out[1], out[2]}, m[3] = {out[0], out[1], out[2]};
+            p[k] += h, m[k] -= h;
+            nrm[k] = grid_distance(g, p) - grid_distance(g, m);
+            len += nrm[k] * nrm[k];
+        }
+        len = std::sqrt(len);
+        double rest[3];
+        for (int k = 0; k < 3; k++) rest[k] = b[k] - last[k], into += len > 0 ? rest[k] * nrm[k] / len : 0;
+        std::copy(last, last + 3, a);
+        for (int k = 0; k < 3; k++) b[k] = last[k] + rest[k] - (len > 0 && into > 0 ? into * nrm[k] / len : rest[k]);
+        if (pass == 1) std::copy(last, last + 3, x);
+    }
+    return true;
+}
+
+bool brake_in_grid(const GridBubble& g, const double from[3], double x[3], double dt) {
+    if (g.empty() || !(dt > 0)) return false;
+    const double m[3] = {x[0] - from[0], x[1] - from[1], x[2] - from[2]};
+    const double len = std::sqrt(dot3(m, m));
+    if (len < 1e-12 || grid_distance(g, from) > 0) return false;
+    const double ahead = std::clamp(len / dt * 0.4, 3 * g.cell, 80 * g.cell), h = 0.5 * g.cell;
+    double s0 = 0, d0 = grid_distance(g, from), clear = -1, hit[3];
+    for (double s = h; s <= ahead + 1e-9 && clear < 0; s += h) {
+        double q[3];
+        for (int k = 0; k < 3; k++) q[k] = from[k] + m[k] / len * s;
+        const double d = grid_distance(g, q);
+        if (d > 0) clear = s0 + (s - s0) * -d0 / (d - d0), std::copy(q, q + 3, hit);
+        s0 = s, d0 = d;
+    }
+    if (clear < 0) return false;
+    double nrm[3];
+    for (int k = 0; k < 3; k++) {
+        double p[3] = {hit[0], hit[1], hit[2]}, q[3] = {hit[0], hit[1], hit[2]};
+        p[k] += h, q[k] -= h;
+        nrm[k] = grid_distance(g, p) - grid_distance(g, q);
+    }
+    const double n = std::sqrt(dot3(nrm, nrm));
+    const double into = n > 0 ? dot3(m, nrm) / n : 0;
+    if (into <= 0) return false;
+    const double keep = std::max(0.05, clear / ahead);
+    for (int k = 0; k < 3; k++) x[k] -= (1 - keep) * into * nrm[k] / n;
+    return true;
+}
+
+bool grid_center(const GridBubble& g, double c[3]) {
+    double s[3] = {0, 0, 0};
+    int64_t cnt = 0;
+    for (int i = 0; i < g.n[0]; i++)
+        for (int j = 0; j < g.n[1]; j++)
+            for (int k = 0; k < g.n[2]; k++)
+                if (g.sdf[((size_t)i * g.n[1] + j) * g.n[2] + k] < 0) s[0] += i, s[1] += j, s[2] += k, cnt++;
+    if (!cnt) return false;
+    double gc[3];
+    for (int a = 0; a < 3; a++) gc[a] = g.origin[a] + (s[a] / (double)cnt + 0.5) * g.cell;
+    for (int a = 0; a < 3; a++) c[a] = g.axes[a] * gc[0] + g.axes[3 + a] * gc[1] + g.axes[6 + a] * gc[2];
+    return true;
 }
 
 }  // namespace dsparse

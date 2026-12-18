@@ -134,9 +134,8 @@ Distance alone thins the wrong splats outdoors: small sharp distant ones
 measures what a background can stand in for instead. The view volume is
 the camera hull scaled by `bg_sweet_scale` about the centroid, plus
 `bg_sweet_margin` times the 60th-percentile distance from a splat to its
-nearest camera, covered by up to 64 balls: the dataset's `bubbles.ply`
-(`adopt_viewing_volume` in `TrainerCore.cpp`), rebuilt for the run alone
-when the two flags differ from their defaults. Seen from a splat, the balls
+nearest camera, covered by up to 64 balls (`adopt_viewing_volume` in `TrainerCore.cpp`,
+built for the run). Seen from a splat, the balls
 span its parallax; its long axis's FWHM over its distance from the centroid
 is its blur. Where blur / parallax
 passes `bg_class_lo` the opacity_reg weight gains a smoothstep up to
@@ -146,8 +145,8 @@ parallax of 60 degrees or more, are never penalized. `bg_class_start` and
 `bg_class_stop` bound it in steps. `bg_class_weight` sits beside
 `far_opacity_weight`; the same tests cover it.
 
-The viewers use the same balls; see `docs/notes/viewer-navigation.md`.
-`tools/bubbles/build_bubbles.py` builds them from a COLMAP model, and
+The viewers use the grid Bubble instead (`docs/notes/viewer-navigation.md`).
+`tools/bubbles/build_bubbles.py` builds the balls from a COLMAP model, and
 with `--classify` colours a trained .ply by class: on test8dec the penalty
 lost to the plain cube prior, so the classes stay a diagnostic.
 

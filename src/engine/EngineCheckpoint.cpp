@@ -472,7 +472,6 @@ static void write_checkpoint(const CheckpointData& d, const std::vector<const vo
         spirula::SplatViewHints hints;
         hints.has_up = files.has_up;
         for (int k = 0; k < 3; k++) hints.up[k] = files.up[k];
-        hints.balls = files.view_balls;
         write_ply(ply, d, device, files.y_up, files.region_camera_hash, &hints);
     });
     if (d.bg != kNoRange) {

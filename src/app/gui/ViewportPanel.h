@@ -7,7 +7,7 @@
 #include "core/ColorSpace.h"
 #include "core/Similarity.h"
 #include "data/DatasetParser.h"
-#include "data/ViewingVolume.h"
+#include "data/GridBubble.h"
 #include "app/gui/NavCamera.h"
 #include "app/gui/PreviewRenderer.h"
 #include "app/gui/HardwareSplatRenderer.h"
@@ -259,9 +259,9 @@ public:
     void destroy_gl();
 
     // ---- the view volume (ViewVolume.cpp) ----
-    // Its balls and model frame -> theirs. With balls, the options offer to
-    // keep the eye inside; none hides that.
-    void set_viewing_volume(std::vector<dsparse::ViewBall> balls,
+    // Its grid and model frame -> the grid's. With a grid, the options offer
+    // to keep the eye inside; none hides that.
+    void set_viewing_volume(std::shared_ptr<const dsparse::GridBubble> grid,
                             const spirula::Sim3& model_to_volume);
 
     // ---- saved views (ViewBookmarks.cpp) ----
@@ -288,11 +288,14 @@ public:
 
 private:
     void keep_in_volume();
-    std::vector<dsparse::ViewBall> _volume;
+    std::shared_ptr<const dsparse::GridBubble> _volume;
+    bool has_volume() const { return _volume && !_volume->empty(); }
     spirula::Sim3 _volume_m2v;
-    double _volume_from[3] = {0, 0, 0};   // last eye kept, volume frame
-    bool _volume_from_ok = false;
     bool _stay_inside = false;
+    bool _has_inside = false;      // the eye's last place inside, in the volume's frame
+    double _inside[3] = {0, 0, 0};
+    float _wheel_left[6] = {};     // wheel travel still to make: eye, then pivot
+    bool _travel = false;          // moved by the user's input since the last check, not set
     void submit_capture();
     void poll_capture();
     std::function<void(ViewResult&&)> _shot_done;

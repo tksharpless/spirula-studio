@@ -81,47 +81,52 @@ free fly turn about the view's own up, in all three viewers:
 In first person and free fly the pivot turns with the view, staying ahead at
 its distance. Turning by mouse (or the app's navigation ball) scales with the
 square root of the speed; moving scales with the speed. A middle-button drag
-turns and a right-button or Shift drag pans everywhere.
+turns and a right-button or Shift drag pans everywhere. The standalone
+viewer's keys, stick and first-person wheel move a quarter of the fit radius
+a second at 1x, and its slider tops out at 4x.
 
 ## Staying in the view volume
 
-The view volume is where the photos were taken from, grown to where the
-model still looks right: the cameras' hull scaled 1.25 times about their
-centroid, plus a tenth of the typical point-to-camera distance, covered by at
-most 64 balls (`build_viewing_volume`, `data/ViewingVolume.h`). Training
-builds it from the parsed cameras and SfM points and saves it once beside the
-dataset as `bubbles.ply` (ASCII x, y, z, radius, dataset frame) with the
-dataset's up as `comment spirula_up`, reusing one already there (and adding
-the up to one without); `run.json` names it under `bubbles`. Each saved .ply records
-the balls too, as `comment spirula_view_ball x y z r` in the frame the file
-reads back in, and the editor's moves and exports carry them.
+The view volume is the grid Bubble (`data/GridBubble.h`): where the photos
+support a view, smoothed, about the photographer's walk between them.
+Training builds it from the parsed cameras and SfM points and saves it once
+beside the dataset as `bubble_grid.bin`, reusing one already there (built by
+hand or by `tools/bubbles/grid_bubble.py`). That first Bubble is cautious:
+sparse SfM points leave wall and doorway hard to tell apart. After training,
+the trained splats find the walls: sightlines from each photo to the nearest
+opaque splats mark the space they cross free, the Bubble grows into it (up to
+four camera spacings, one spacing short of any splat), loses what it held too
+near a splat, and is smoothed again (`refine_grid_bubble`). A floor found
+under it, gaps and dips in it filled from the floor around, keeps the same
+spacing below: a low photo gets no room of its own there. Where the grid
+ends, so does the Bubble, closed rather than open to the box. The result is the
+run's own `bubble_grid.bin`; `run.json` names it, else the dataset's, under
+`bubble_grid`. The file is a line of JSON (grid shape, origin, axes, cell,
+step, up; dataset frame) then a signed byte of distance to the boundary per
+cell, negative inside.
 
-A splat model with a volume gets a **stay in view volume** checkbox, off by
-default, in all three viewers: the app (under Navigation; the header's balls,
-else the run's `bubbles.ply`) and the training web viewer (from `/scene`).
-Point clouds, meshes, dataset previews and the training viewport never offer
-it.
-
-The standalone viewer has moved on to a grid volume instead of balls:
-`bubble_grid.bin` from `tools/bubbles/grid_bubble.py`, a line of JSON (grid
-shape, origin, axes, cell, step, up; dataset frame) then a signed byte of
-distance to the boundary per cell, negative inside. It comes with a model's
-folder, as `&bubbles=<url>`, or dropped on a loaded model, placed by the run's
-`scene_transform.json`, and its up stands in for one the model lacks. An eye
-that leaves it is pushed down the distance's gradient onto the boundary, so
-it slides along it; its centre is the mean of the inside cells. It ignores
-`comment spirula_view_ball`.
+A splat model with a volume gets a **stay in view volume** checkbox in all
+three viewers: the app (under Navigation, from the run's `bubble_grid.bin`,
+else the dataset folder's), the training web viewer (`/volume`, placed by
+`/scene`'s `volume_from`) and the standalone viewer (with a model's folder,
+as `&bubbles=<url>`, or dropped on a loaded model, placed by the run's
+`scene_transform.json`; its up stands in for one the model lacks). Point
+clouds, meshes, dataset previews and the training viewport never offer it.
+Older files' `comment spirula_view_ball` lines and `bubbles.ply` are ignored.
 
 With a volume, each viewer's Center menu gains **view volume center**, the
-volume-weighted mean of the balls, and picks it; a view still at home is
-framed about it.
+mean of the inside cells, and picks it; a view still at home is framed about
+it.
 
-While it is on, an eye that leaves the union after any move goes to the
-nearest point of a ball, so the camera slides along the boundary; a step
-shorter than a ball's radius keeps to the ball it came from, so the limit
-does not flip between balls. A slack of 1e-4 of the radius keeps an eye on
-the surface from being nudged every frame. In turntable and trackball the eye
-alone moves and turns back to the pivot, keeping its roll; in first person and
-free fly the pivot moves with it, so turning in place is never blocked. An
-orthographic view is left alone. Checking every ball each frame is the fastest
-search at 64 balls (`viewing_volume_test`).
+While it is on, travel by keys, stick, pan or wheel is checked along its
+whole path every half cell (`sweep_in_grid`): it stops where it would first
+leave and slides along the boundary, so no thin part is passed however fast
+the move. Within 0.4 s of the boundary at its speed, its approach slows
+gradually (`brake_in_grid`), so it stops rather than glances off; a
+first-person wheel step plays out over the next frames to brake the same
+way. A view set outright (home, a photo's view, a recentre) is only pushed
+back down the distance's gradient (`keep_in_grid`), or to the nearest inside
+cell where the stored distance has run out. In turntable and trackball the
+eye alone moves and turns back to the pivot, keeping its roll; in first
+person and free fly the pivot moves with it, so turning in place is never
+blocked. An orthographic view is left alone.

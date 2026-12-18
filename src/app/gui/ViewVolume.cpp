@@ -1,11 +1,12 @@
-// Keeping a splat model's view inside its dataset's view volume
-// (data/ViewingVolume.h): finding the volume, and the ViewportPanel members.
+// Keeping a splat model's view inside its dataset's view volume, the grid
+// Bubble (data/GridBubble.h): finding it, and the ViewportPanel members.
 
 #include "app/gui/ViewBookmarks.h"
 #include "app/gui/ViewportPanel.h"
-#include "checkpoint/SplatPly.h"
 #include "data/Json.h"
+#include "imgui.h"
 
+#include <algorithm>
 #include <filesystem>
 
 namespace fs = std::filesystem;
@@ -15,14 +16,6 @@ namespace gui {
 
 void bind_file_volume(ViewportPanel& panel, const std::string& asked,
                       const std::string& file, const Sim3& file_to_model) {
-    // A file that records the volume carries it wherever it goes.
-    if (spirula::SplatViewHints hints; spirula::splat_ply_hints(file, hints) && !hints.balls.empty()) {
-        std::vector<dsparse::ViewBall> balls;
-        for (size_t i = 0; i + 3 < hints.balls.size(); i += 4)
-            balls.push_back({{hints.balls[i], hints.balls[i + 1], hints.balls[i + 2]}, hints.balls[i + 3]});
-        panel.set_viewing_volume(std::move(balls), file_to_model.inverse());
-        return;
-    }
     const FileHome h = file_home(asked, file);
     std::error_code ec;
     fs::path path;
@@ -30,40 +23,52 @@ void bind_file_volume(ViewportPanel& panel, const std::string& asked,
     if (!h.run_dir.empty() && fs::is_regular_file(fs::u8path(h.run_dir) / "run.json", ec)) {
         try {
             const JsonValue run = json_parse_file((fs::u8path(h.run_dir) / "run.json").string());
-            const JsonValue* named = run.is_object() ? run.find("bubbles") : nullptr;
+            const JsonValue* named = run.is_object() ? run.find("bubble_grid") : nullptr;
             if (named && fs::is_regular_file(fs::u8path(named->as_string()), ec))
                 path = fs::u8path(named->as_string());
         } catch (const std::exception&) {
         }
     }
     if (path.empty() && !h.run_dir.empty() && !h.folder.empty())
-        path = fs::u8path(h.folder) / "bubbles.ply";
-    std::vector<dsparse::ViewBall> balls;
+        path = fs::u8path(h.folder) / "bubble_grid.bin";
+    std::shared_ptr<const dsparse::GridBubble> grid;
     if (!path.empty() && fs::is_regular_file(path, ec))
-        balls = dsparse::read_viewing_volume(path);
-    panel.set_viewing_volume(std::move(balls), h.file_to_dataset * file_to_model.inverse());
+        grid = std::make_shared<const dsparse::GridBubble>(dsparse::read_grid_bubble(path));
+    panel.set_viewing_volume(std::move(grid), h.file_to_dataset * file_to_model.inverse());
 }
 
-void ViewportPanel::set_viewing_volume(std::vector<dsparse::ViewBall> balls,
+void ViewportPanel::set_viewing_volume(std::shared_ptr<const dsparse::GridBubble> grid,
                                        const Sim3& model_to_volume) {
-    _volume = std::move(balls);
+    _volume = std::move(grid);
     _volume_m2v = model_to_volume;
-    _volume_from_ok = false;
+    _has_inside = false;
     adopt_volume_center();
     keep_in_volume();
 }
 
 void ViewportPanel::keep_in_volume() {
     // An orthographic eye stands back by design; it is not a viewpoint.
-    if (!_stay_inside || _volume.empty() || _ortho || _mode == Mode::Preview) return;
+    if (!_stay_inside || !has_volume() || _ortho || _mode == Mode::Preview) {
+        _has_inside = _travel = false;
+        return;
+    }
     const Sim3 to_volume = _volume_m2v * Sim3::from_3x4(_m2s).inverse();
     const double eye[3] = {_cam.pos[0], _cam.pos[1], _cam.pos[2]};
     double p[3];
     to_volume.apply(eye, p);
-    const bool moved_back = dsparse::keep_in_volume(_volume, p, _volume_from_ok ? _volume_from : nullptr);
-    for (int k = 0; k < 3; k++) _volume_from[k] = p[k];
-    _volume_from_ok = true;
-    if (!moved_back) return;
+    bool shifted = false;
+    // Travel is checked along its path; a view set outright is only kept in.
+    const bool travel = _travel;
+    _travel = false;
+    if (_has_inside && travel) {
+        shifted = dsparse::brake_in_grid(*_volume, _inside, p, std::min(ImGui::GetIO().DeltaTime, 0.1f));
+        shifted = dsparse::sweep_in_grid(*_volume, _inside, p) || shifted;
+    } else {
+        shifted = dsparse::keep_in_grid(*_volume, p);
+    }
+    std::copy(p, p + 3, _inside);
+    _has_inside = true;
+    if (!shifted) return;
     double moved[3];
     to_volume.inverse().apply(p, moved);
     const float pos[3] = {(float)moved[0], (float)moved[1], (float)moved[2]};

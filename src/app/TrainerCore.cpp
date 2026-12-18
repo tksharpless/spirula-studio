@@ -29,6 +29,8 @@
 #include "core/ColorSpace.h"
 #include "core/ImageFile.h"
 #include "i18n/catalog/Log.h"
+#include "core/Camera.h"
+#include <cstdlib>
 #include "data/CameraMath.h"
 #include "data/ImageProbe.h"
 #include "data/RandomPoints.h"
@@ -1048,54 +1050,21 @@ void save_scene_transform_json(const ParsedDataset& ds, const TrainConfig& c,
     std::fclose(f);
 }
 
-// The view volume belongs to the dataset, so it is kept beside it, in its
-// frame, and reused (a read-only dataset just goes without). Built from the
-// parsed cameras and SfM points, before any rescale.
+// bg_class_reg's balls about the cameras (data/ViewingVolume.h), training
+// frame, from the parsed cameras and SfM points before any rescale.
 void TrainerSession::adopt_viewing_volume() {
-    std::error_code ec;
-    fs::path dir = fs::path(cfg.data);
-    if (!fs::is_directory(dir, ec)) dir = dir.parent_path();
-    const fs::path path = dir / "bubbles.ply";
-    std::vector<dsparse::ViewBall> balls;
-    const double up[3] = {scene_up[0], scene_up[1], scene_up[2]};
-    if (fs::is_regular_file(path, ec)) {
-        bool has_up = false;
-        balls = dsparse::read_viewing_volume(path, nullptr, &has_up);
-        // One from before the up was filed gets it, for viewers of older runs.
-        if (!balls.empty() && !has_up) {
-            const std::string text = dsparse::viewing_volume_ply(balls, up);
-            write_file_atomic(path, text.data(), text.size());
-        }
-    }
+    bg_class_balls.clear();
+    if (cfg.bg_class_reg <= 0.0f || ds.points.num() == 0) return;
     std::vector<double> cams, points;
-    if (ds.points.num() > 0) {
-        for (int64_t i = 0; i < ds.num_cameras; i++)
-            for (int a = 0; a < 3; a++)
-                cams.push_back(ds.c2w[(size_t)i * 12 + a * 4 + 3] + ds.center[a]);
-        for (size_t i = 0; i < ds.points.xyz.size(); i += 3)
-            for (int a = 0; a < 3; a++) points.push_back(ds.points.xyz[i + a] + ds.center[a]);
-    }
-    if (balls.empty() && !points.empty()) {
-        balls = dsparse::build_viewing_volume(cams, points);
-        if (!balls.empty()) {
-            const std::string text = dsparse::viewing_volume_ply(balls, up);
-            write_file_atomic(path, text.data(), text.size());
-        }
-    }
+    for (int64_t i = 0; i < ds.num_cameras; i++)
+        for (int a = 0; a < 3; a++) cams.push_back(ds.c2w[(size_t)i * 12 + a * 4 + 3] + ds.center[a]);
+    for (size_t i = 0; i < ds.points.xyz.size(); i += 3)
+        for (int a = 0; a < 3; a++) points.push_back(ds.points.xyz[i + a] + ds.center[a]);
     const double s = (double)cfg.relative_scale.value_or(1.0f);
-    auto to_train = [&](const std::vector<dsparse::ViewBall>& from, std::vector<float>& to) {
-        to.clear();
-        for (const auto& b : from) {
-            for (int a = 0; a < 3; a++) to.push_back((float)(s * (b.c[a] - ds.center[a])));
-            to.push_back((float)(s * b.r));
-        }
-    };
-    to_train(balls, view_balls);
-    // bg_class_reg shares it unless its own scale or margin asks for another.
-    bg_class_balls = view_balls;
-    if ((cfg.bg_sweet_scale != 1.25f || cfg.bg_sweet_margin != 0.1f) && !points.empty())
-        to_train(dsparse::build_viewing_volume(cams, points, cfg.bg_sweet_scale,
-                                               cfg.bg_sweet_margin), bg_class_balls);
+    for (const auto& b : dsparse::build_viewing_volume(cams, points, cfg.bg_sweet_scale, cfg.bg_sweet_margin)) {
+        for (int a = 0; a < 3; a++) bg_class_balls.push_back((float)(s * (b.c[a] - ds.center[a])));
+        bg_class_balls.push_back((float)(s * b.r));
+    }
 }
 
 // In the dataset's frame, from the parsed cameras and points, before any
@@ -1107,10 +1076,113 @@ void TrainerSession::build_bubble_grid() {
     fs::path dir = fs::path(cfg.data);
     if (!fs::is_directory(dir, ec)) dir = dir.parent_path();
     const fs::path path = dir / "bubble_grid.bin";
-    if (fs::is_regular_file(path, ec) || ds.points.num() == 0) return;
-    const double up[3] = {scene_up[0], scene_up[1], scene_up[2]};
-    dsparse::write_grid_bubble(path, dsparse::build_grid_bubble(dsparse::bubble_cameras(ds),
-                                                                dsparse::bubble_points(ds), up));
+    if (!fs::is_regular_file(path, ec) && ds.points.num() > 0) {
+        const double up[3] = {scene_up[0], scene_up[1], scene_up[2]};
+        dsparse::write_grid_bubble(path, dsparse::build_grid_bubble(all_bubble_cameras(false),
+                                                                    dsparse::bubble_points(ds), up));
+    }
+    auto g = std::make_shared<dsparse::GridBubble>(dsparse::read_grid_bubble(path));
+    if (!g->empty()) view_grid = std::move(g);
+}
+
+std::vector<dsparse::BubbleCamera> TrainerSession::all_bubble_cameras(bool scaled) const {
+    auto out = dsparse::bubble_cameras(ds);
+    std::vector<std::string> names = ds.image_filenames;
+    names.resize(out.size());
+    const double s = scaled ? (double)cfg.relative_scale.value_or(1.0f) : 1.0;
+    for (auto& c : out)
+        for (int a = 0; a < 3; a++) c.c[a] = (c.c[a] - ds.center[a]) / s + ds.center[a];
+    if (cfg.eval_mode != "all") try {
+        const ParsedDataset eds = parse_dataset(cfg.data, eval_parser_config(), cfg.data_format);
+        const auto held = dsparse::bubble_cameras(eds);
+        out.insert(out.end(), held.begin(), held.end());
+        names.insert(names.end(), eds.image_filenames.begin(), eds.image_filenames.end());
+        names.resize(out.size());
+    } catch (const std::exception&) {}
+    // In the order taken, as file names give it: the refine walks from each
+    // photo to the next.
+    std::vector<size_t> order(out.size());
+    std::iota(order.begin(), order.end(), size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        return fs::path(names[a]).filename() < fs::path(names[b]).filename();
+    });
+    std::vector<dsparse::BubbleCamera> sorted;
+    for (size_t i : order) sorted.push_back(out[i]);
+    return sorted;
+}
+
+void TrainerSession::refine_bubble_grid() try {
+    if (!view_grid || out_dir.empty() || engine_get_cur_num_splats() <= 0) return;
+    auto cams = all_bubble_cameras(true);
+    // Each photo's depth to the front of the first steep rise in opacity:
+    // splats under 0.25 dropped, the rest strengthened to 1 - (1 - o)^3.
+    const double s = (double)cfg.relative_scale.value_or(1.0f);
+    const TorchTensorView none{0, 0, {}};
+    std::vector<dsparse::BubbleDepth> depths(cams.size());
+    std::vector<float> med, Ts;
+    std::lock_guard<std::mutex> lk(engine_mutex);
+    const int64_t nmax = engine_get_max_num_splats();
+    std::vector<float> trained((size_t)nmax), front((size_t)nmax);
+    engine_copy_splats_to_host(none, none, none, {(uint64_t)(uintptr_t)trained.data(), 4, {nmax}}, none, none);
+    for (size_t i = 0; i < front.size(); i++) {
+        const double o = 1.0 / (1.0 + std::exp(-(double)trained[i]));
+        const double f = o < 0.25 ? 0.0 : std::min(1.0 - std::pow(1.0 - o, 3.0), 0.9999);
+        front[i] = f > 0 ? (float)std::log(f / (1.0 - f)) : -30.0f;
+    }
+    engine_set_opacities_from_host({(uint64_t)(uintptr_t)front.data(), 4, {nmax}});
+    struct Restore {
+        std::vector<float>& t;
+        ~Restore() { engine_set_opacities_from_host({(uint64_t)(uintptr_t)t.data(), 4, {(int64_t)t.size()}}); }
+    } restore{trained};
+    for (size_t i = 0; i < cams.size(); i++) {
+        const dsparse::BubbleCamera& c = cams[i];
+        const double k = 128.0 / std::max({c.width, c.height, 1});
+        const int W = std::max(1, (int)std::lround(c.width * k)), H = std::max(1, (int)std::lround(c.height * k));
+        float vm[16] = {}, intr[4], dist[8] = {};
+        for (int r = 0; r < 3; r++) {
+            double t = 0;
+            for (int a = 0; a < 3; a++) {
+                vm[r * 4 + a] = (float)c.r[r * 3 + a];
+                t -= c.r[r * 3 + a] * s * (c.c[a] - ds.center[(size_t)a]);
+            }
+            vm[r * 4 + 3] = (float)t;
+        }
+        vm[15] = 1;
+        intr[0] = (float)(c.fx * W / c.width), intr[1] = (float)(c.fy * H / c.height);
+        intr[2] = (float)(c.cx * W / c.width), intr[3] = (float)(c.cy * H / c.height);
+        set_camera_params(W, H, camera_model_to_string((CameraModelType)c.model), "NONE",
+                          {(uint64_t)(uintptr_t)vm, 4, {1, 4, 4}}, {(uint64_t)(uintptr_t)intr, 4, {1, 4}},
+                          {(uint64_t)(uintptr_t)dist, 4, {1, 8}});
+        forward_3dgs(cfg.primitive, cfg.sh_degree, cfg.packed, true, 0);
+        med.assign((size_t)W * H, 0.0f), Ts.assign((size_t)W * H, 1.0f);
+        engine_copy_render_to_host(none, none, {(uint64_t)(uintptr_t)Ts.data(), 4, {1, H, W, 1}}, none,
+                                   {(uint64_t)(uintptr_t)med.data(), 4, {1, H, W, 1}});
+        dsparse::BubbleDepth& d = depths[i];
+        d.w = W, d.h = H, d.range.resize((size_t)W * H);
+        for (size_t p = 0; p < d.range.size(); p++)
+            d.range[p] = Ts[p] <= 0.5f && med[p] > 0 ? (float)(med[p] / s) : INFINITY;
+    }
+    // For research: SS_BUBBLE_DUMP=<folder> saves the first Bubble, cameras and depths,
+    // which grid_bubble_test --dump refines again.
+    if (const char* dump = std::getenv("SS_BUBBLE_DUMP")) {
+        fs::create_directories(dump);
+        dsparse::write_grid_bubble(fs::path(dump) / "pre.bin", *view_grid);
+        std::ofstream f(fs::path(dump) / "depths.bin", std::ios::binary);
+        const int64_t n = (int64_t)cams.size();
+        f.write((const char*)&n, sizeof n);
+        for (size_t i = 0; i < cams.size(); i++) {
+            f.write((const char*)&cams[i], sizeof cams[i]);
+            f.write((const char*)&depths[i].w, sizeof(int)), f.write((const char*)&depths[i].h, sizeof(int));
+            f.write((const char*)depths[i].range.data(), (std::streamsize)(depths[i].range.size() * sizeof(float)));
+        }
+    }
+    std::vector<std::string> lines;
+    auto g = std::make_shared<dsparse::GridBubble>(
+        dsparse::refine_grid_bubble(*view_grid, cams, depths, {}, &lines));
+    for (const auto& l : lines) log("bubble " + l);
+    if (dsparse::write_grid_bubble(out_dir / "bubble_grid.bin", *g)) view_grid = std::move(g);
+} catch (const std::exception& e) {
+    log(std::string("bubble refine failed: ") + e.what());
 }
 
 // A line of JSON (shape, origin, axes, cell, step), then a signed byte of
@@ -1118,35 +1190,17 @@ void TrainerSession::build_bubble_grid() {
 // is floor((axes[a] . x - origin[a]) / cell).
 void TrainerSession::adopt_bubble_grid() {
     bubble_grid.clear();
-    std::error_code ec;
-    fs::path dir = fs::path(cfg.data);
-    if (!fs::is_directory(dir, ec)) dir = dir.parent_path();
-    const fs::path path = dir / "bubble_grid.bin";
-    if (!fs::is_regular_file(path, ec)) return;
-    std::ifstream f(path, std::ios::binary);
-    std::string line;
-    if (!std::getline(f, line)) return;
-    const JsonValue h = json_parse(line);
-    const JsonValue* shape = h.find("shape");
-    const JsonValue* origin = h.find("origin");
-    const JsonValue* axes = h.find("axes");
-    if (!shape || !origin || !axes || shape->arr.size() != 3 || origin->arr.size() != 3 ||
-        axes->arr.size() != 3)
-        return;
-    const int64_t n[3] = {shape->arr[0].as_int(), shape->arr[1].as_int(), shape->arr[2].as_int()};
-    const double cell = h.get_double("cell", 0.0), step = h.get_double("step", 0.0);
-    const double s = (double)cfg.relative_scale.value_or(1.0f);
-    if (!(cell > 0.0) || !(step > 0.0) || n[0] <= 0 || n[1] <= 0 || n[2] <= 0) return;
-    std::vector<int8_t> q((size_t)(n[0] * n[1] * n[2]));
-    if (!f.read((char*)q.data(), (std::streamsize)q.size())) return;
+    if (!view_grid) return;
+    const dsparse::GridBubble& g = *view_grid;
+    const double cell = g.cell, s = (double)cfg.relative_scale.value_or(1.0f);
     // A training-frame point t is at x = t / s + centre.
     bubble_grid.assign(kBubbleHeader, 0.0f);
     bubble_grid[3] = (float)(cell * s);
     for (int a = 0; a < 3; a++) {
-        bubble_grid[a] = (float)n[a];
-        double off = -origin->arr[a].as_double();
+        bubble_grid[a] = (float)g.n[a];
+        double off = -g.origin[a];
         for (int b = 0; b < 3; b++) {
-            const double e = axes->arr[a].arr.size() == 3 ? axes->arr[a].arr[b].as_double() : 0.0;
+            const double e = g.axes[3 * a + b];
             bubble_grid[4 + 3 * a + b] = (float)(e / (s * cell));
             off += e * ds.center[b];
         }
@@ -1154,9 +1208,9 @@ void TrainerSession::adopt_bubble_grid() {
     }
     // Trim from one cell short of where the stored distance saturates.
     bubble_grid[16] = cfg.bubble_trim;
-    bubble_grid[17] = (float)((127.0 * step - cell) * s);
-    bubble_grid.reserve(kBubbleHeader + q.size());
-    for (int8_t v : q) bubble_grid.push_back((float)(v * step * s));
+    bubble_grid[17] = (float)((127.0 * g.step - cell) * s);
+    bubble_grid.reserve(kBubbleHeader + g.sdf.size());
+    for (float v : g.sdf) bubble_grid.push_back((float)(v * s));
 }
 
 // The cube's training gate, per view 96 x 96 cells: the photo's background
@@ -1247,12 +1301,13 @@ void TrainerSession::write_run_record(const char* status, const std::string& err
     w.field("preset", preset);
     w.field("data", fs::absolute(cfg.data).string());
     {
+        // The run's own, refined after training, else the dataset's.
         std::error_code ec;
         fs::path dir = fs::absolute(cfg.data, ec);
         if (!fs::is_directory(dir, ec)) dir = dir.parent_path();
-        if (fs::is_regular_file(dir / "bubbles.ply", ec))
-            w.field("bubbles", (dir / "bubbles.ply").string());
-        if (fs::is_regular_file(dir / "bubble_grid.bin", ec))
+        if (!out_dir.empty() && fs::is_regular_file(out_dir / "bubble_grid.bin", ec))
+            w.field("bubble_grid", fs::absolute(out_dir / "bubble_grid.bin", ec).string());
+        else if (fs::is_regular_file(dir / "bubble_grid.bin", ec))
             w.field("bubble_grid", (dir / "bubble_grid.bin").string());
     }
     w.field_raw("resume", str_or_null(cfg.resume));
@@ -2379,8 +2434,7 @@ std::future<void> TrainerSession::write_checkpoint(int step, bool full, bool per
     const CheckpointExport files{
         cfg.background_export_height, basename, cfg.export_y_up, cfg.background_export_y_up,
         roi_cameras ? save_region_cameras(out_dir.string(), *roi_cameras) : "",
-        true, {scene_up[0], scene_up[1], scene_up[2]}, view_balls,
-        cfg.export_refinement_score};
+        true, {scene_up[0], scene_up[1], scene_up[2]}, cfg.export_refinement_score};
     const std::string root = out_dir.string();
     if (periodic) {
         const auto vram = _forecast.vram(false);
@@ -2572,6 +2626,7 @@ void TrainerSession::train(const TrainerCallbacks& cb) {
     struct StopPrefetch { ~StopPrefetch() { engine_stop_train_prefetch(); } } stop_prefetch;
     try {
         train_steps(cb);
+        refine_bubble_grid();
     } catch (const std::exception& e) {
         write_run_record("failed", e.what());
         throw;
@@ -3193,7 +3248,7 @@ ViewerRenderConfig TrainerSession::make_viewer_config() const {
     vc.train_to_normalized = ds.train_to_normalized;
     {
         // train_to_normalized maps the viewer's frame to training's, so the
-        // up and the balls (training frame, times relative_scale) take its inverse.
+        // up takes its inverse, as does a dataset point less the centre.
         double A[16];
         dsparse::train_to_normalized_inverse(ds, A);
         double u[3], n = 0.0;
@@ -3204,13 +3259,25 @@ ViewerRenderConfig TrainerSession::make_viewer_config() const {
         n = std::sqrt(n);
         if (n > 1e-12)
             for (int r = 0; r < 3; r++) vc.up[r] = (float)(u[r] / n);
-        const double rs = cfg.relative_scale.value_or(1.0f);
-        const double s = std::sqrt(A[0] * A[0] + A[4] * A[4] + A[8] * A[8]) / rs;
-        for (size_t i = 0; i + 3 < view_balls.size(); i += 4) {
-            const double b[3] = {view_balls[i] / rs, view_balls[i + 1] / rs, view_balls[i + 2] / rs};
-            for (int r = 0; r < 3; r++)
-                vc.view_balls.push_back((float)(A[r*4] * b[0] + A[r*4+1] * b[1] + A[r*4+2] * b[2] + A[r*4+3]));
-            vc.view_balls.push_back((float)(s * view_balls[i + 3]));
+        // So x = A3^-1 (p - a) + centre.
+        const double* m = A;
+        const double det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) +
+                           m[2] * (m[4] * m[9] - m[5] * m[8]);
+        if (view_grid && std::fabs(det) > 1e-300) {
+            const double inv[9] = {(m[5] * m[10] - m[6] * m[9]) / det, (m[2] * m[9] - m[1] * m[10]) / det,
+                                   (m[1] * m[6] - m[2] * m[5]) / det, (m[6] * m[8] - m[4] * m[10]) / det,
+                                   (m[0] * m[10] - m[2] * m[8]) / det, (m[2] * m[4] - m[0] * m[6]) / det,
+                                   (m[4] * m[9] - m[5] * m[8]) / det, (m[1] * m[8] - m[0] * m[9]) / det,
+                                   (m[0] * m[5] - m[1] * m[4]) / det};
+            for (int r = 0; r < 3; r++) {
+                double t = ds.center[r];
+                for (int c = 0; c < 3; c++) {
+                    vc.view_grid_from[r * 4 + c] = inv[r * 3 + c];
+                    t -= inv[r * 3 + c] * m[c * 4 + 3];
+                }
+                vc.view_grid_from[r * 4 + 3] = t;
+            }
+            vc.view_grid = view_grid;
         }
     }
     vc.base_camera_size = viewer_base_camera_size;
@@ -3651,36 +3718,7 @@ void TrainerSession::eval(const std::function<void(const EvalProgress&)>& on_pro
     // eval_mode "all" trains on every frame, so nothing is held out.
     if (cfg.eval_mode == "all") return;
 
-    // Re-parse the held-out side of the split over all frames, so its
-    // normalization exactly matches the images training saw.
-    DatasetParserConfig pcfg;
-    pcfg.recon_dir            = cfg.colmap_recon_dir;
-    pcfg.seed_pointcloud      = parser_seed(cfg.seed_pointcloud);
-    pcfg.image_dir            = cfg.image_dir;
-    pcfg.mask_dir             = cfg.mask_dir;
-    pcfg.depth_dir            = cfg.depth_dir;
-    pcfg.normal_dir           = cfg.normal_dir;
-    pcfg.validation_fraction  = 0.0f;      // no early-stop holdout inside eval
-    pcfg.eval_mode            = cfg.eval_mode;
-    pcfg.eval_interval        = cfg.eval_interval;
-    pcfg.train_split_fraction = cfg.train_split_fraction;
-    pcfg.outlier_threshold    = cfg.outlier_threshold;
-    // The mode `auto` resolved to for training, so eval cannot decide differently.
-    pcfg.center_mode          = ds.center_mode;
-    pcfg.exif_orientation     = cfg.exif_orientation;
-    pcfg.orientation_method   = cfg.orientation_method;
-    pcfg.center_method        = cfg.center_method;
-    pcfg.auto_scale_poses     = cfg.auto_scale_poses;
-    pcfg.probe_image_size        = probe_image_size;
-    pcfg.train_resolution_divisor = cfg.train_resolution_divisor;
-    pcfg.max_resolution = cfg.max_resolution;
-    pcfg.downscale_rounding_mode = cfg.downscale_rounding_mode;
-    pcfg.metashape_xml           = cfg.metashape_xml;
-    pcfg.metashape_ply           = cfg.metashape_ply;
-    pcfg.metashape_psx           = cfg.metashape_psx;
-    pcfg.split                   = "eval";
-
-    ParsedDataset eds = parse_dataset(cfg.data, pcfg, cfg.data_format);
+    ParsedDataset eds = parse_dataset(cfg.data, eval_parser_config(), cfg.data_format);
     apply_partition_config(eds);
     if (eds.num_cameras == 0) {
         log(lmsg::eval_split_empty.get());
@@ -3814,6 +3852,38 @@ void TrainerSession::eval(const std::function<void(const EvalProgress&)>& on_pro
     // Eval renders at full resolution and can push the pool past its
     // training-time mark, so re-capture over train()'s snapshot.
     engine_profile_capture_vram();
+}
+
+// The held-out side of the split over all frames, its normalization exactly
+// that of the images training saw.
+DatasetParserConfig TrainerSession::eval_parser_config() const {
+    DatasetParserConfig pcfg;
+    pcfg.recon_dir            = cfg.colmap_recon_dir;
+    pcfg.seed_pointcloud      = parser_seed(cfg.seed_pointcloud);
+    pcfg.image_dir            = cfg.image_dir;
+    pcfg.mask_dir             = cfg.mask_dir;
+    pcfg.depth_dir            = cfg.depth_dir;
+    pcfg.normal_dir           = cfg.normal_dir;
+    pcfg.validation_fraction  = 0.0f;      // no early-stop holdout inside eval
+    pcfg.eval_mode            = cfg.eval_mode;
+    pcfg.eval_interval        = cfg.eval_interval;
+    pcfg.train_split_fraction = cfg.train_split_fraction;
+    pcfg.outlier_threshold    = cfg.outlier_threshold;
+    // The mode `auto` resolved to for training, so eval cannot decide differently.
+    pcfg.center_mode          = ds.center_mode;
+    pcfg.exif_orientation     = cfg.exif_orientation;
+    pcfg.orientation_method   = cfg.orientation_method;
+    pcfg.center_method        = cfg.center_method;
+    pcfg.auto_scale_poses     = cfg.auto_scale_poses;
+    pcfg.probe_image_size        = probe_image_size;
+    pcfg.train_resolution_divisor = cfg.train_resolution_divisor;
+    pcfg.max_resolution = cfg.max_resolution;
+    pcfg.downscale_rounding_mode = cfg.downscale_rounding_mode;
+    pcfg.metashape_xml           = cfg.metashape_xml;
+    pcfg.metashape_ply           = cfg.metashape_ply;
+    pcfg.metashape_psx           = cfg.metashape_psx;
+    pcfg.split                   = "eval";
+    return pcfg;
 }
 
 }  // namespace spirula

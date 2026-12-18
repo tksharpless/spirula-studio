@@ -191,7 +191,7 @@ function loop(now) {
   if (nav.gamepadTick(dt)) dirty = true;
 
   if (dirty) {
-    keepInVolume();
+    keepInVolume(dt);
     if (model && model.type === 'splat') maybeSort(false);
     renderer.render(camera, opts);
     dirty = false;
@@ -236,7 +236,8 @@ function upTransform() {
 const volume = { grid: null, stay: true,
   // The loaded splat model's: its training frame from the dataset's
   // (scene_transform.json beside it) and whether it is stored Y-up.
-  trainFromWorld: null, yUp: false, center: null };
+  trainFromWorld: null, yUp: false, center: null,
+  inside: null };   // the eye's last place inside, dataset frame
 const flipY = v => volume.yUp ? [-v[0], -v[2], -v[1]] : v;   // its own inverse
 // Dataset frame to the model's stored frame, and back.
 function toStored(x) {
@@ -282,6 +283,7 @@ function syncVolumeRows() {
 }
 function setNavMode(mode) {
   nav.mode = mode;
+  nav._glide = 0;
   if ($('nav-mode')) $('nav-mode').value = mode;
   syncVolumeRows();
   dirty = true;
@@ -372,6 +374,7 @@ function volumeShapes(G) {
 }
 function setVolume(grid) {
   volume.grid = grid;
+  volume.inside = null;
   volume.stay = true;
   syncVolumeRows();
   renderer?.setVolumeShapes(grid ? volumeShapes(grid) : null);
@@ -382,26 +385,100 @@ function setVolume(grid) {
   else if (opts.centerMode === VOLUME_CENTER) opts.centerMode = 1;
   if ($('center-mode')) $('center-mode').value = String(opts.centerMode);
 }
-function keepInVolume() {
-  const G = volume.grid;
-  if (!staysInside() || !G || camera.model === 'orthographic') return;
-  const U = upTransform();
-  let x = fromStored(mat3.mulVec(mat3.transpose(U), camera.pos));
+// The distance's gradient at x, central differences half a cell apart.
+function gridGradient(G, x) {
+  const h = 0.5 * G.cell;
+  return [0, 1, 2].map(k => {
+    const a = [...x], b = [...x];
+    a[k] += h; b[k] -= h;
+    return (gridDistance(G, a) - gridDistance(G, b)) / (2 * h);
+  });
+}
+// An x outside goes down the gradient onto the boundary, else (where the stored
+// distance has run out and is flat) to the nearest inside cell's centre.
+function pushIn(G, x) {
   let d = gridDistance(G, x);
-  if (d <= 0) return;
-  // Down the gradient (central differences half a cell apart) onto the boundary.
   for (let it = 0; it < 4 && d > 0; it++) {
-    const h = 0.5 * G.cell, grad = [0, 0, 0];
-    for (let k = 0; k < 3; k++) {
-      const a = [...x], b = [...x];
-      a[k] += h; b[k] -= h;
-      grad[k] = (gridDistance(G, a) - gridDistance(G, b)) / (2 * h);
-    }
-    const n = Math.hypot(...grad);
+    const grad = gridGradient(G, x), n = Math.hypot(...grad);
     if (n < 1e-9) break;
     x = x.map((v, k) => v - grad[k] / n * (d + 1e-3 * G.cell));
     d = gridDistance(G, x);
   }
+  return d > 0 ? nearestInside(G, x) ?? x : x;
+}
+function nearestInside(G, x) {
+  const g = [0, 1, 2].map(k => (G.axes[k][0] * x[0] + G.axes[k][1] * x[1] + G.axes[k][2] * x[2] - G.origin[k]) / G.cell - 0.5);
+  const [nx, ny, nz] = G.shape;
+  let best = Infinity, c = null;
+  for (let i = 0, q = 0; i < nx; i++)
+    for (let j = 0; j < ny; j++)
+      for (let k = 0; k < nz; k++, q++) {
+        if (G.data[q] >= 0) continue;
+        const e = (i - g[0]) ** 2 + (j - g[1]) ** 2 + (k - g[2]) ** 2;
+        if (e < best) { best = e; c = [i, j, k]; }
+      }
+  if (!c) return null;
+  const p = c.map((v, k) => G.origin[k] + (v + 0.5) * G.cell);
+  return [0, 1, 2].map(t => G.axes[0][t] * p[0] + G.axes[1][t] * p[1] + G.axes[2][t] * p[2]);
+}
+// A move from inside to x, checked every half cell: stopped where it first leaves and
+// slid along the boundary there, so nothing thin is passed. For travel, not jumps.
+function sweepIn(G, from, x) {
+  const gap = (p, q) => Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
+  if (gridDistance(G, from) > 0) return gridDistance(G, x) > 0 ? pushIn(G, x) : x;
+  let a = from, b = x;
+  for (let pass = 0; pass < 2; pass++) {
+    const n = Math.min(Math.max(1, Math.ceil(gap(a, b) / (0.5 * G.cell))), 4000);
+    let last = a, out = null;
+    for (let s = 1; s <= n && !out; s++) {
+      const q = a.map((v, k) => v + (b[k] - v) * s / n);
+      if (gridDistance(G, q) > 0) out = q; else last = q;
+    }
+    if (!out) return b;
+    if (pass === 1) return last;
+    // The rest of the move, less its part into the boundary, from the last point inside.
+    const grad = gridGradient(G, out), len = Math.hypot(...grad);
+    const rest = b.map((v, k) => v - last[k]);
+    const into = len > 0 ? rest.reduce((s, v, k) => s + v * grad[k] / len, 0) : 0;
+    a = last;
+    b = last.map((v, k) => v + (into > 0 ? rest[k] - into * grad[k] / len : 0));
+  }
+  return a;
+}
+// A move from inside to x that heads for the boundary within BRAKE_TIME at its
+// speed loses part of its approach, more the nearer the boundary: it slows there
+// gradually, keeping its sideways part. Returns x itself when nothing is ahead.
+const BRAKE_TIME = 0.4;
+function brakeIn(G, from, x, dt) {
+  const m = x.map((v, k) => v - from[k]), len = Math.hypot(...m);
+  if (!(dt > 0) || len < 1e-12 || gridDistance(G, from) > 0) return x;
+  const ahead = Math.min(Math.max(len / dt * BRAKE_TIME, 3 * G.cell), 80 * G.cell);
+  const h = 0.5 * G.cell;
+  let s0 = 0, d0 = gridDistance(G, from), clear = -1, hit = null;
+  for (let s = h; s <= ahead + 1e-9 && !hit; s += h) {
+    const q = from.map((v, k) => v + m[k] / len * s), d = gridDistance(G, q);
+    if (d > 0) { clear = s0 + (s - s0) * -d0 / (d - d0); hit = q; }
+    s0 = s; d0 = d;
+  }
+  if (!hit) return x;
+  const grad = gridGradient(G, hit), n = Math.hypot(...grad);
+  const into = n > 0 ? m.reduce((t, v, k) => t + v * grad[k] / n, 0) : 0;
+  if (into <= 0) return x;
+  const keep = Math.max(0.05, clear / ahead);
+  return x.map((v, k) => v - (1 - keep) * into * grad[k] / n);
+}
+function keepInVolume(dt) {
+  const G = volume.grid;
+  if (!staysInside() || !G || camera.model === 'orthographic') { volume.inside = null; return; }
+  const U = upTransform();
+  const x0 = fromStored(mat3.mulVec(mat3.transpose(U), camera.pos));
+  // Travel is checked along its path; a view set outright is only pushed in.
+  const travel = nav.travelled;
+  nav.travelled = false;
+  const x = volume.inside && travel ? sweepIn(G, volume.inside, brakeIn(G, volume.inside, x0, dt))
+                                    : gridDistance(G, x0) > 0 ? pushIn(G, x0) : x0;
+  volume.inside = x;
+  if (x === x0) return;
   const pos = mat3.mulVec(U, toStored(x));
   if (nav.mode === 'turntable' || nav.mode === 'trackball')
     camera.lookAt(pos, camera.target, camera.up());   // still facing the pivot, same roll

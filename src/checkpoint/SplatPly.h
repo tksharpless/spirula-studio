@@ -21,12 +21,11 @@
 namespace spirula {
 
 // What a viewer needs that the splats do not say, in the frame the file reads
-// back in (before any SuperSplat Y-up turn): the scene's up and the viewing
-// volume, as comment lines spirula_up and spirula_view_ball.
+// back in (before any SuperSplat Y-up turn): the scene's up, as a comment
+// line spirula_up. The view volume is the dataset's bubble_grid.bin.
 struct SplatViewHints {
     bool has_up = false;
     float up[3] = {0, 0, 1};
-    std::vector<float> balls;        // x, y, z, radius each
 };
 
 // Raw Gaussians, as stored. Nothing here is activated: scales are logs,
