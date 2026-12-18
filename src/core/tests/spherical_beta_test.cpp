@@ -13,7 +13,6 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <random>
 #include <string>
 #include <vector>
@@ -99,8 +98,7 @@ int main() {
     const int n = 4;
     {
         std::ofstream f(dir / "hand.ply", std::ios::binary);
-        f << "ply\nformat binary_little_endian 1.0\ncomment spirula_sb_frame splat\n"
-          << "element vertex " << n << "\n";
+        f << "ply\nformat binary_little_endian 1.0\nelement vertex " << n << "\n";
         for (const char* p : {"x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2"})
             f << "property float " << p << "\n";
         for (int j = 0; j < 3 * Ksh; j++) f << "property float f_rest_" << j << "\n";
@@ -171,35 +169,11 @@ int main() {
         check(runs_ok && seen == back.num, "a chunked read gives the same rows");
     }
 
-    // ---- a file without spirula_sb_frame holds world axes: moved in on read ----
-    {
-        std::ifstream f(dir / "out.ply", std::ios::binary);
-        std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-        const std::string mark = "comment spirula_sb_frame splat\n";
-        const size_t at = bytes.find(mark);
-        check(at != std::string::npos, "lobed files are marked splat-frame");
-        if (at != std::string::npos) bytes.erase(at, mark.size());
-        std::ofstream(dir / "world.ply", std::ios::binary) << bytes;
-        const spirula::SplatCloud w = spirula::read_splat_ply((dir / "world.ply").string());
-        bool world_ok = w.num == c.num;
-        for (int64_t i = 0; i < c.num && world_ok; i++)
-            for (int l = 0; l < L; l++) {
-                float want[sb::kLobeFloats];
-                const float* src = &c.features_sh[(size_t)((i * c.coeffs() + Ksh) * 3 + 6 * l)];
-                std::copy(src, src + sb::kLobeFloats, want);
-                sb::lobe_world_to_splat(&c.quats[(size_t)i * 4], want);
-                const float* got = &w.features_sh[(size_t)((i * c.coeffs() + Ksh) * 3 + 6 * l)];
-                for (int k = 0; k < sb::kLobeFloats; k++)
-                    world_ok = world_ok && std::fabs(got[k] - want[k]) < 1e-6f;
-            }
-        check(world_ok, "world-axis lobes are moved into the splat's frame");
-    }
-
     // ---- SplatRenderMode tag for mip ----
     const std::string hdr_mip = spirula::splat_ply_header(10, c.basis(), "mip");
     const std::string hdr_3dgs = spirula::splat_ply_header(10, c.basis(), "3dgs");
     check(hdr_mip.find("comment SplatRenderMode: mip\n") != std::string::npos &&
-              hdr_3dgs.find("SplatRenderMode") == std::string::npos,
+              hdr_3dgs.find("comment") == std::string::npos,
           "splat_ply_header tags mip and leaves 3dgs untagged");
     spirula::SplatCloud c_mip = c;
     c_mip.primitive = "mip";
@@ -223,7 +197,7 @@ int main() {
     check(import_mode("comment postshot.anti_aliasing=1\ncomment SPLATRENDERMODE: default\n").empty(),
           "the last recognized render-mode comment wins");
 
-    // ---- a placement baked on save turns the lobes with their splats ----
+    // ---- a placement baked on save turns the lobes ----
     spirula::Sim3 T;
     random_rotation(rng, T.R);
     const spirula::SplatTransform xf(T, c.basis());
@@ -232,28 +206,15 @@ int main() {
     bool moved_ok = true;
     for (int i = 0; i < n; i++)
         for (int l = 0; l < L; l++) {
-            // World axis R(q) a: turned by T.R, in the saved file too.
+            float want[sb::kLobeFloats];
             const float* src = &c.features_sh[(size_t)((i * c.coeffs() + Ksh) * 3 + 6 * l)];
+            std::copy(src, src + sb::kLobeFloats, want);
+            sb::rotate_lobe(T.R, want);
             const float* got = &moved.features_sh[(size_t)((i * c.coeffs() + Ksh) * 3 + 6 * l)];
-            double a[3], b[3], Ra[9], Rb[9];
-            sb::axis(src[3], src[4], a);
-            sb::axis(got[3], got[4], b);
-            sb::splat_rotation(&c.quats[(size_t)i * 4], Ra);
-            sb::splat_rotation(&moved.quats[(size_t)i * 4], Rb);
-            for (int r = 0; r < 3; r++) {
-                double wb = 0, ta = 0;
-                for (int k = 0; k < 3; k++) {
-                    wb += Rb[3 * r + k] * b[k];
-                    double ra = 0;
-                    for (int m = 0; m < 3; m++) ra += Ra[3 * k + m] * a[m];
-                    ta += T.R[3 * r + k] * ra;
-                }
-                moved_ok = moved_ok && std::fabs(wb - ta) < 1e-5;
-            }
-            for (int k : {0, 1, 2, 5})
-                moved_ok = moved_ok && got[k] == src[k];
+            for (int k = 0; k < sb::kLobeFloats; k++)
+                moved_ok = moved_ok && std::fabs(got[k] - want[k]) < 1e-5f;
         }
-    check(moved_ok, "saving with a placement turns every lobe with its splat");
+    check(moved_ok, "saving with a placement rotates every lobe");
 
     fs::remove_all(dir);
     std::printf("%s\n", g_failures ? "FAILED" : "all passed");

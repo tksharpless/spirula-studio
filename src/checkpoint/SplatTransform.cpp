@@ -48,7 +48,8 @@ void SplatTransform::apply(float mean[3], float quat[4], float log_scale[3],
     if (!rest) return;
     const int sh = _basis.sh_coeffs();
     if (sh > 0) _sh.apply(rest, sh);
-    // Lobe axes are in the splat's frame: the quaternion turns them.
+    for (int l = 0; l < _basis.sb_lobes; l++)
+        sb::rotate_lobe(_T.R, rest + 3 * sh + sb::kLobeFloats * l);
 }
 
 void transform_splats(SplatCloud& c, const Sim3& T) {

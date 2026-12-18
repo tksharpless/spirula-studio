@@ -452,11 +452,8 @@ void HardwareSplatRenderer::load(const std::string& path, const float center[3],
                 for (int l = 0; l < _lobes; ++l) {
                     const float* lobe = rest + (_rest + 2*l)*3;
                     float* t = sb.data() + (i*_lobes + l)*8;
-                    double local[3], R[9], axis[3];
-                    spirula::sb::axis(lobe[3], lobe[4], local);
-                    spirula::sb::splat_rotation(c.quats.data() + i*4, R);   // into world
-                    for (int j = 0; j < 3; ++j)
-                        axis[j] = R[3*j]*local[0] + R[3*j+1]*local[1] + R[3*j+2]*local[2];
+                    double axis[3];
+                    spirula::sb::axis(lobe[3], lobe[4], axis);
                     for (int j = 0; j < 3; ++j) {
                         t[j] = float(axis[j]);
                         t[4+j] = float(spirula::sb::softplus(lobe[j]));

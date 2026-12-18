@@ -46,7 +46,6 @@ struct PlyHeader {
     bool binary_le = false;
     bool ascii = false;
     bool y_up = false;
-    bool sb_splat_frame = false;  // lobe axes in the splat's frame
     SplatViewHints hints;
     int64_t num_vertex = 0;
     std::string primitive;
@@ -107,7 +106,6 @@ PlyHeader read_header(std::istream& f) {
                 h.region_camera_hash = std::move(hash);
             }
             if (line == "comment spirula_coordinate_system supersplat_y_up") h.y_up = true;
-            if (line == "comment spirula_sb_frame splat") h.sb_splat_frame = true;
             if (tag == "spirula_up") {
                 float u[3];
                 if (ss >> u[0] >> u[1] >> u[2]) {
@@ -224,7 +222,6 @@ std::string splat_ply_header(int64_t vertices, const ColorBasis& basis,
     }
     if (primitive == "mip" || primitive == "2dgs") h << "comment SplatRenderMode: " << primitive << "\n";
     if (y_up) h << "comment spirula_coordinate_system supersplat_y_up\n";
-    if (basis.sb_lobes > 0) h << "comment spirula_sb_frame splat\n";
     if (hints) {
         // The frame read_splat_ply returns, which a Y-up file is turned back to.
         const auto old = h.precision(7);
@@ -436,9 +433,6 @@ private:
         for (int f = 0; f < sb::kLobeFloats && L > 0; f++)
             for (int l = 0; l < L; l++)
                 lobes[l * sb::kLobeFloats + f] = v[_csb[(size_t)(f * L + l)]];
-        // Older files and other tools store world axes.
-        for (int l = 0; l < L && !_h.sb_splat_frame; l++)
-            sb::lobe_world_to_splat(&out.quats[i*4], lobes + l * sb::kLobeFloats);
         if (_h.y_up)
             _y_up.apply(&out.means[i*3], &out.quats[i*4],
                         K > 0 ? &out.features_sh[i*K*3] : nullptr, out.basis(), true);

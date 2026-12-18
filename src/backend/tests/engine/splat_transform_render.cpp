@@ -3,8 +3,8 @@
 // Every attribute checkpoint/SplatTransform.h touches is on that path -- the
 // means, the orientation, the log scales, the SH bands, whose rotation is the
 // part a wrong sign survives everywhere except here, and the spherical-beta
-// lobes, which ride on the orientation. With SH bands, a control renders the
-// moved model with its colour rows left alone and must NOT match.
+// lobes. The control renders the moved model with its colour
+// rows left alone and must NOT match.
 //
 //   ./splat_transform_render        (either backend, no reference file)
 
@@ -175,9 +175,8 @@ int main() {
                                     cfg.prim + " " + cfg.cam;
             check(lit > 0.05, tag + ": the render is not empty");
             check(mean < 2e-4 && worst < 2e-2, tag + ": moved model = same image");
-            if (degree > 0)
-                check(stale_mean > 20.0 * std::max(mean, 1e-6),
-                      tag + ": un-rotated colour is visibly wrong");
+            check(stale_mean > 20.0 * std::max(mean, 1e-6),
+                  tag + ": un-rotated colour is visibly wrong");
         }
     }
     std::printf("%s\n", g_failures ? "FAILED" : "all passed");

@@ -3,8 +3,7 @@
 // A splat's view-dependent colour on the Vulkan backend: `degree` SH bands,
 // then `lobes` spherical-beta lobes starting at float3 coefficient `sb_base`
 // of its features_sh row (core/ColorBasis.h), read in fp32 or through the
-// q8/q16 value codec; lobe axes in the frame of the splat's quaternion. The
-// forward and the VJP every projection kernel calls.
+// q8/q16 value codec. The forward and the VJP every projection kernel calls.
 //
 // Include AFTER harmonics.slang, sh_quant.slang and sh_vjp.slang.
 
@@ -39,13 +38,6 @@ struct ColorRowReader<let QBITS : int> : IShCoefficientReader {
     }
 }
 
-// The world view direction in the splat's frame; normalized_quat_to_rotmat
-// maps that frame to world. The lobes ride on the splat: no gradient to quat.
-[ForceInline]
-float3x3 sb_frame(float4 quat) {
-    return normalized_quat_to_rotmat(normalize(quat));
-}
-
 [ForceInline]
 float3 sb_row_color<let QBITS : int>(int lobes, int sb_base, float3 dir,
                                      ColorRow r) {
@@ -60,8 +52,8 @@ float3 sb_row_color<let QBITS : int>(int lobes, int sb_base, float3 dir,
 // SH-only kernels make, so a row without lobes renders bit for bit as before.
 [ForceInline]
 float3 color_eval<let QBITS : int>(int degree, int lobes, int sb_base,
-                                   float3 mean, float4 quat, float3x3 R,
-                                   float3 t, float3 dc, ColorRow r) {
+                                   float3 mean, float3x3 R, float3 t,
+                                   float3 dc, ColorRow r) {
     float3 rgb;
     if (QBITS == 8 || QBITS == 16) {
         rgb = sh_to_color_qw<QBITS>(degree, mean, R, t, dc, r.packed,
@@ -79,8 +71,7 @@ float3 color_eval<let QBITS : int>(int degree, int lobes, int sb_base,
     if (lobes > 0)
         rgb += sb_row_color<QBITS>(
             lobes, sb_base,
-            mul(normalize(mean_viewmat_to_unnormalized_viewdir(mean, R, t)),
-                sb_frame(quat)), r);
+            normalize(mean_viewmat_to_unnormalized_viewdir(mean, R, t)), r);
     return rgb;
 }
 
@@ -88,7 +79,7 @@ float3 color_eval<let QBITS : int>(int degree, int lobes, int sb_base,
 [ForceInline]
 void color_vjp<let QBITS : int>(
     int degree, int lobes, int sb_base,
-    float3 mean, float4 quat, float3x3 R, float3 t, float3 dc, ColorRow r,
+    float3 mean, float3x3 R, float3 t, float3 dc, ColorRow r,
     float3 v_colors,
     inout float3 v_dc,
     inout float3 v_sh[kVcMaxShCoeffs],
@@ -109,13 +100,11 @@ void color_vjp<let QBITS : int>(
     if (lobes > 0) {
         float inorm = rsqrt(dot(viewdir, viewdir));
         float3 dir = viewdir * inorm;
-        float3x3 F = sb_frame(quat);
-        float3 v_local = float3(0.0f);
+        float3 v_dir = float3(0.0f);
         for (int l = 0; l < lobes; l++)
-            sb_lobe_vjp(mul(dir, F), color_row_load<QBITS>(r, sb_base + 2 * l),
+            sb_lobe_vjp(dir, color_row_load<QBITS>(r, sb_base + 2 * l),
                         color_row_load<QBITS>(r, sb_base + 2 * l + 1),
-                        v_colors, v_sb[2 * l], v_sb[2 * l + 1], v_local);
-        float3 v_dir = mul(F, v_local);
+                        v_colors, v_sb[2 * l], v_sb[2 * l + 1], v_dir);
         v_viewdir += (v_dir - dot(v_dir, dir) * dir) * inorm;
     }
 

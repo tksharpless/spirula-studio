@@ -9,19 +9,16 @@ backends render and train them.
 ## The model
 
 A lobe is six raw numbers, `(r, g, b, theta, phi, beta)`. With `d` the unit
-direction from the camera to the splat (the one SH is evaluated in), turned
-into the splat's own frame (`d_s = R(q)^T d`, `q` its rotation),
+direction from the camera to the splat (the one SH is evaluated in),
 
     axis   = (sin theta cos phi, sin theta sin phi, cos theta)
     colour = max(SH(d) + 0.5, 0) + sum over lobes of
-             softplus(rgb) * max(dot(d_s, axis), 0) ^ (4 exp(beta))
+             softplus(rgb) * max(dot(d, axis), 0) ^ (4 exp(beta))
 
 `softplus` has sharpness 10 ln 2, so `softplus(0) = 0.1`. The lobes sit
 outside the SH clamp, and their amplitude is non-negative, so they only ever
-add light. The reference code, gsplat's port and PlayCanvas's renderer take
-the axis in world space; ours rides on the splat, so a lobe turns with it as
-it settles onto a surface. Their files are converted on load (see The file).
-The lobes take no gradient to the rotation: geometry alone sets it.
+add light. This is the formulation of the reference code, gsplat's port and
+PlayCanvas's renderer, and our files open in the latter two.
 
 `--sb-lobes N` (1..8) turns them on; unless `--sh-degree` is also given it
 drops to 0, so the lobes replace the bands -- the published setting is SH 0
@@ -44,21 +41,14 @@ What does know the split:
 
 | what | where |
 |---|---|
-| colour and its VJP | `src/shaders/spherical_beta.slang` (one lobe); the row, fp32 or codec, in `backend/vulkan/shaders/view_color.slang` (Vulkan, splat frame) and `row_to_color_*` in `src/shaders/harmonics.slang` (CUDA, still world axes), shared by projection fwd / bwd / grad-quant / FPBO |
+| colour and its VJP | `src/shaders/spherical_beta.slang` (one lobe); the row, fp32 or codec, in `backend/vulkan/shaders/view_color.slang` (Vulkan) and `row_to_color_*` in `src/shaders/harmonics.slang` (CUDA), shared by projection fwd / bwd / grad-quant / FPBO |
 | per-cell optimizers | `SbOptimCells` (`sb_cells.slang` on Vulkan): own rate, no regularizer, no colour trust region; FPBO the same per splat |
 | the file | `checkpoint/SplatPly.{h,cpp}`, `EngineCheckpoint.cpp` |
-| a placement baked on save | `checkpoint/SplatTransform.cpp`: the quaternion turns the lobes |
+| a placement baked on save | `checkpoint/SplatTransform.cpp`: the axis turns with the model |
 | seeding, resume, merge | `TrainerCore.cpp`, `checkpoint/Adapt.cpp`, `checkpoint/SplatMerge.cpp` |
-| the standalone viewer | `viewer/src/viewer.cpp` activates lobes at load, `viewer/js/shaders.js` adds them in the splat frame when the file says so |
-| the app's GL viewer | `app/gui/HardwareSplatRenderer.cpp` turns axes to world at upload |
+| the standalone viewer | `viewer/src/viewer.cpp` activates lobes at load, `viewer/js/shaders.js` adds them |
 
 ## On CUDA
-
-Not yet ported to the splat frame: `row_to_color_*` in `harmonics.slang`
-still takes world axes, so SB trained on CUDA from this branch would write
-world axes into a file marked splat-frame. Porting means passing each
-splat's quaternion to `row_to_color_*`, turning `d` by `R(q)^T` before the
-lobes and `v_dir` back by `R(q)` after, as `view_color.slang` does.
 
 Vulkan folds the lobe count into a specialization constant, as it does the
 SH degree. CUDA instantiates its kernels per SH degree, and a lobe-count axis
@@ -105,6 +95,11 @@ Two opt-in limits in FPBO (off by default; the per-cell path rejects them):
 `--sb-reg` is an L2 on the activated amplitudes, scaled as `--sh-reg`, and
 `--sb-min-sharpness` floors the cosine power so no lobe gets broader than it.
 
+Other lobe forms were tried on an indoor scene and dropped: axes in each
+splat's own frame, a spherical-Gaussian falloff, a mirror-ellipsoid weight
+from the splat's shape, and a penalty on a lobe's all-round light. None caught
+real highlights better than the published lobe with the two limits above.
+
 Every gradient flows: amplitude, axis, sharpness, and through the view
 direction to the mean, as the SH bands' does. The weight's slope `n d^(n-1)`
 is unbounded at the hemisphere's edge when `n < 1` (beta < -ln 4), and the
@@ -143,13 +138,12 @@ checks that every copied row decodes to its source's.
 
 ## Rotation
 
-Turning a model by `R` turns each splat's quaternion, and with it its
-lobes; the lobe numbers do not change. `sb::rotate_lobe` still moves an axis
-between frames (`sb::lobe_world_to_splat`): theta comes back in `[0, pi]`
-and phi in `(-pi, pi]` -- the same axis, which is all the colour depends on. `splat_transform_render` renders a model, bakes a
+Turning a model by `R` turns each lobe's axis to `R axis`, written back as
+angles (`sb::rotate_lobe`); amplitude and sharpness do not change. theta comes
+back in `[0, pi]` and phi in `(-pi, pi]` -- the same axis, which is all the
+colour depends on. `splat_transform_render` renders a model, bakes a
 similarity into it, moves the camera by the same similarity and requires the
-same image (mean |d| ~3e-7); with SH bands, a control that leaves them
-unturned must differ. The lobe rows need no turning, so they have no control.
+same image (mean |d| ~3e-7), and a control with unturned lobes must differ.
 
 ## The file
 
@@ -160,14 +154,6 @@ shows the base colour. The reference code's own reader also wants SH named
 `sh0_*` / `shN_*` and a `beta` kernel property, so it does not open these;
 gsplat and PlayCanvas do. `spherical_beta_test` pins the layout against a
 file written by hand.
-
-Files with lobes carry `comment spirula_sb_frame splat`. A file without it
-holds world axes (an older build, gsplat, the reference code) and the reader
-moves them into each splat's frame. gsplat and PlayCanvas ignore the comment
-and would read our axes as world ones. A `.tar` checkpoint has no marker:
-resuming one trained before the change misreads its lobes. The standalone
-viewer's WebAssembly loader still turns lobe axes for a Y-up file, which is
-wrong for splat-frame lobes until it is rebuilt.
 
 ## Tests
 

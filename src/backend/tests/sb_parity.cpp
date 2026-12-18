@@ -139,11 +139,8 @@ static void view_dir(const Scene& s, int c, int64_t i, const double* mean,
 // Sum of splat i's lobes seen from camera c, with `lobes` overriding the row.
 static void lobes_color(const Scene& s, int c, int64_t i, const double* mean,
                         const float* lobes, double out[3]) {
-    double world[3], R[9], dir[3];
-    view_dir(s, c, i, mean, world);
-    sb::splat_rotation(&s.quats[(size_t)i * 4], R);   // axes in the splat's frame
-    for (int k = 0; k < 3; k++)
-        dir[k] = R[k] * world[0] + R[3 + k] * world[1] + R[6 + k] * world[2];
+    double dir[3];
+    view_dir(s, c, i, mean, dir);
     out[0] = out[1] = out[2] = 0.0;
     for (int l = 0; l < s.basis.sb_lobes; l++) {
         double one[3];

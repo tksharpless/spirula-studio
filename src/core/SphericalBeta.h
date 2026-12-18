@@ -2,8 +2,8 @@
 
 // Spherical-beta lobes on the host: the lobe colour (the reference the
 // device copy, shaders/spherical_beta.slang, is tested against), turning a
-// lobe between frames, and the values a fresh lobe starts at. Axes live in
-// the splat's own frame. docs/notes/spherical-beta.md.
+// lobe with its model, and the values a fresh lobe starts at.
+// docs/notes/spherical-beta.md.
 
 #include <cmath>
 
@@ -57,29 +57,6 @@ inline void init_lobe(float u, float v, float lobe[kLobeFloats]) {
     lobe[3] = (float)std::acos(1.0 - 2.0 * (double)u);
     lobe[4] = (float)(2.0 * kPi * v);
     lobe[5] = 0.0f;
-}
-
-// The row-major rotation of quaternion (w, x, y, z), normalized: splat frame
-// to world, its columns the splat's axes.
-inline void splat_rotation(const float q[4], double R[9]) {
-    const double n = std::sqrt((double)q[0] * q[0] + (double)q[1] * q[1] +
-                               (double)q[2] * q[2] + (double)q[3] * q[3]);
-    const double w = n > 0 ? q[0] / n : 1, x = n > 0 ? q[1] / n : 0,
-                 y = n > 0 ? q[2] / n : 0, z = n > 0 ? q[3] / n : 0;
-    const double r[9] = {1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
-                         2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
-                         2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)};
-    for (int i = 0; i < 9; i++) R[i] = r[i];
-}
-
-// A lobe stored with a world axis, as files without spirula_sb_frame are,
-// moved into the frame of the splat with quaternion q.
-inline void lobe_world_to_splat(const float q[4], float lobe[kLobeFloats]) {
-    double R[9], Rt[9];
-    splat_rotation(q, R);
-    for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 3; j++) Rt[3 * i + j] = R[3 * j + i];
-    rotate_lobe(Rt, lobe);
 }
 
 // A lobe that adds nothing a float can show: softplus(-10) = 1.4e-31. What a

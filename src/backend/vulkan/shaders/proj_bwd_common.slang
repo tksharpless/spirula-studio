@@ -148,18 +148,15 @@ void pb_color_vjp<D : ICameraDistortion>(PbSplat s, PbCamera<D> c,
                                          ColorRow row, int sb_base,
                                          float3 v_rgb, inout PbGrads g) {
     if (kShValueBits == 8)
-        color_vjp<8>(kShDegree, kSbLobes, sb_base, s.mean, s.quat, c.R, c.t,
-                     s.dc,
+        color_vjp<8>(kShDegree, kSbLobes, sb_base, s.mean, c.R, c.t, s.dc,
                      row, v_rgb, g.v_dc, g.v_sh, g.v_sb, g.v_mean, g.v_R,
                      g.v_t);
     else if (kShValueBits == 16)
-        color_vjp<16>(kShDegree, kSbLobes, sb_base, s.mean, s.quat, c.R, c.t,
-                     s.dc,
+        color_vjp<16>(kShDegree, kSbLobes, sb_base, s.mean, c.R, c.t, s.dc,
                       row, v_rgb, g.v_dc, g.v_sh, g.v_sb, g.v_mean, g.v_R,
                       g.v_t);
     else
-        color_vjp<0>(kShDegree, kSbLobes, sb_base, s.mean, s.quat, c.R, c.t,
-                     s.dc,
+        color_vjp<0>(kShDegree, kSbLobes, sb_base, s.mean, c.R, c.t, s.dc,
                      row, v_rgb, g.v_dc, g.v_sh, g.v_sb, g.v_mean, g.v_R,
                      g.v_t);
 }
