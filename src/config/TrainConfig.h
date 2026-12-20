@@ -359,6 +359,9 @@ inline bool train_choice_valid(const std::string& value, const char* choices) {
     X(float, sh_reg, 0.025f, "shape", "basic", "")                            \
     X(float, sb_reg, 0.0f, "shape", "advanced", "")                          \
     X(float, sb_min_sharpness, 0.0f, "shape", "advanced", "")                \
+    X(float, sb_color_reg, 0.0f, "shape", "advanced", "")                    \
+    X(float, sb_color_white, 0.5f, "shape", "advanced", "")                  \
+    X(float, sb_depth_reg, 0.0f, "shape", "advanced", "")                    \
     X(float, overexposure_reg, 0.0f, "shape", "advanced", "")                \
     X(float, quat_norm_reg, 0.01f, "shape", "advanced", "")                  \
                                                                              \

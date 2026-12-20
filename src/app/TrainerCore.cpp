@@ -841,6 +841,9 @@ EngineStepConfig build_step_config(const TrainConfig& c, const RunState& st, int
     cfg.optim.sh_reg_weight               = c.sh_reg;
     cfg.optim.sb_reg_weight               = c.sb_reg;
     cfg.optim.sb_min_exponent             = c.sb_min_sharpness;
+    cfg.optim.sb_color_weight             = c.sb_color_reg;
+    cfg.optim.sb_color_white              = c.sb_color_white;
+    cfg.optim.sb_depth_weight             = c.sb_depth_reg;
     cfg.optim.far_opacity_reg_weight      = c.far_opacity_reg;
     cfg.optim.far_opacity_near            = c.far_opacity_near;
     cfg.optim.far_opacity_far             = c.far_opacity_far;

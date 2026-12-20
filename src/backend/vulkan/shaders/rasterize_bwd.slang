@@ -99,6 +99,7 @@ groupshared float _rb_red[RB_THREADS];   // viewmat-grad reduction scratch
 static const uint kRbDepthBound = 1u;
 static const uint kRbDistRgbFromDepth = 2u;
 static const uint kRbNormalBound = 4u;
+static const uint kRbSbBuried = 0x80000000u;  // o_sb_buried gathers
 // Zero-gradient pixels still feed accum/max weight, so only compact without them.
 static const bool kRbCompact = kAccumWeight == 0 && kMaxWeight == 0;
 static const int RB_COORD_N = kRbCompact ? (int)RB_BLOCK : 1;
@@ -392,6 +393,7 @@ struct Raster2dBwdParams {  // via params ring
     uint* o_accum_weight;   // kAccumWeight; Max writes float bits, else float
     float* o_accum_weight_den;  // kAccumAvg lane 2
     uint* o_max_weight;     // kMaxWeight; float bits
+    float* o_sb_buried;     // kRbSbBuried: lobe-depth penalty's sum of w * (1 - T)
     uint32_t I;
     uint32_t N;
     uint32_t n_isects;
@@ -450,7 +452,8 @@ void _rb2_step(int pix_id, int active_count, int splat_idx, bool active,
                uint wg_y, uint wg_z, Frag2d_ splat, float kernel_cut,
                inout Frag2d_ v_splat,
                inout float accum_weight, inout float accum_weight_den,
-               inout float max_weight, inout bool touched) {
+               inout float max_weight, bool gather, inout float buried,
+               inout bool touched) {
     if (pix_id < 0 || pix_id >= active_count || !active) return;
     if (splat_idx > _rb_bin[pix_id]) return;
     uint coord = kRbCompact ? _rb_coord[pix_id] : uint(pix_id);
@@ -474,6 +477,10 @@ void _rb2_step(int pix_id, int active_count, int splat_idx, bool active,
     v_splat.rgb += v_color.xyz;
     v_splat.depth += v_color.w;
     touched = true;
+    if (gather) {
+        float T0 = _rb_Tg[pix_id].x;
+        buried += alpha * T0 * (1.0f - T0);
+    }
 
     if (kAccumWeight != 0 || kMaxWeight != 0) {
         float T0 = _rb_Tg[pix_id].x;
@@ -635,12 +642,14 @@ void rasterize_bwd_2d(uint3 wg: SV_GroupID, uint tid: SV_GroupThreadID,
             float accum_weight = 0.0f;
             float accum_weight_den = 0.0f;
             float max_weight = 0.0f;
+            float buried = 0.0f;
             bool touched = false;
 
             for (int t = 0; t < batch_size + int(active_count) - 1; t++) {
                 _rb2_step(t - int(tid), int(active_count), splat_idx, active,
                           wg.y, wg.z, splat, p.kernel_cut, v_splat,
-                          accum_weight, accum_weight_den, max_weight, touched);
+                          accum_weight, accum_weight_den, max_weight,
+                          (p.state_flags & kRbSbBuried) != 0u, buried, touched);
                 GroupMemoryBarrierWithGroupSync();
             }
 
@@ -669,6 +678,8 @@ void rasterize_bwd_2d(uint3 wg: SV_GroupID, uint tid: SV_GroupThreadID,
                 if (kMaxWeight != 0 && max_weight > 0.0f)
                     atomic_max_f32_nonneg(p.o_max_weight + wid,
                                           max_weight * p.max_weight_scale);
+                if ((p.state_flags & kRbSbBuried) != 0u && buried > 0.0f)
+                    atomic_add_f32(p.o_sb_buried + wid, buried);
             }
         }
         GroupMemoryBarrierWithGroupSync();  // done reading surv[]
@@ -731,6 +742,7 @@ struct Raster3dgutBwdParams {  // via params ring
     uint* o_accum_weight;  // kAccumWeight; Max writes float bits, else float
     float* o_accum_weight_den;  // kAccumAvg lane 2
     uint* o_max_weight;    // kMaxWeight; float bits
+    float* o_sb_buried;    // as in the 2D params
     float* v_viewmats;   // [I,16], kViewmatGrad
     uint32_t I;
     uint32_t N;
@@ -766,7 +778,7 @@ void _rb3_step(Raster3dgutBwdParams p, int pix_id, int active_count, int splat_i
                bool active, float3 ray_o, Frag3dgut_ splat,
                inout VFrag3dgut_ v_splat, inout float accum_weight,
                inout float accum_weight_den, inout float max_weight,
-               inout float3 total_v_ray_o) {
+               inout float buried, inout float3 total_v_ray_o) {
     if (pix_id < 0 || pix_id >= active_count || !active) return;
     float4 rb = _rb_raybin[pix_id];
     if (splat_idx > asint(rb.w)) return;
@@ -843,6 +855,10 @@ void _rb3_step(Raster3dgutBwdParams p, int pix_id, int active_count, int splat_i
     v_splat.iscl_rot += v_ir;
     v_splat.opacity += v_op;
     v_splat.rgb += v_rgb;
+    if ((p.state_flags & kRbSbBuried) != 0u) {
+        float T0 = _rb_Tg[pix_id].x;
+        buried += alpha * T0 * (1.0f - T0);
+    }
 
     if (kAccumWeight != 0 || kMaxWeight != 0) {
         float T0 = _rb_Tg[pix_id].x;
@@ -1064,11 +1080,12 @@ void rasterize_bwd_3dgut(uint3 wg: SV_GroupID, uint tid: SV_GroupThreadID,
             float accum_weight = 0.0f;
             float accum_weight_den = 0.0f;
             float max_weight = 0.0f;
+            float buried = 0.0f;
 
             for (int t = 0; t < batch_size + int(active_count) - 1; t++) {
                 _rb3_step(p, t - int(tid), int(active_count), splat_idx,
                           active, ray_o, splat, v_splat, accum_weight,
-                          accum_weight_den, max_weight, total_v_ray_o);
+                          accum_weight_den, max_weight, buried, total_v_ray_o);
                 GroupMemoryBarrierWithGroupSync();
             }
 
@@ -1109,6 +1126,8 @@ void rasterize_bwd_3dgut(uint3 wg: SV_GroupID, uint tid: SV_GroupThreadID,
                 if (kMaxWeight != 0 && max_weight > 0.0f)
                     atomic_max_f32_nonneg(p.o_max_weight + splat_wid,
                                           max_weight * p.max_weight_scale);
+                if ((p.state_flags & kRbSbBuried) != 0u && buried > 0.0f)
+                    atomic_add_f32(p.o_sb_buried + splat_wid, buried);
             }
         }
 

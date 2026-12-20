@@ -26,14 +26,14 @@ struct Raster2dBwdParams {
     uint64_t v_out_rgb, v_out_depth, v_render_Ts, v_median, v_dist_rgb,
         v_dist_depth;
     uint64_t v_s_screen;
-    uint64_t o_accum_weight, o_accum_weight_den, o_max_weight;
+    uint64_t o_accum_weight, o_accum_weight_den, o_max_weight, o_sb_buried;
     uint32_t I, N, n_isects, width, height, tile_width, tile_height, macro_log2;
     float v_dist_rgb_per_depth;
     uint32_t state_flags;
     float max_weight_scale;
     float kernel_cut;
 };
-static_assert(sizeof(Raster2dBwdParams) == 21 * 8 + 12 * 4,
+static_assert(sizeof(Raster2dBwdParams) == 22 * 8 + 12 * 4,
               "params layout must match the slang struct");
 
 // Mirrors Raster3dgutBwdParams.
@@ -46,14 +46,15 @@ struct Raster3dgutBwdParams {
         v_dist_depth;
     uint64_t out_normal, dist_normal, v_out_normal, v_dist_normal;
     uint64_t v_means, v_quats, v_scales, v_s_screen;
-    uint64_t o_accum_weight, o_accum_weight_den, o_max_weight, v_viewmats;
+    uint64_t o_accum_weight, o_accum_weight_den, o_max_weight, o_sb_buried;
+    uint64_t v_viewmats;
     uint32_t I, N, n_isects, width, height, tile_width, tile_height, macro_log2;
     float v_dist_rgb_per_depth;
     uint32_t state_flags;
     float max_weight_scale;
     uint32_t _pad0;
 };
-static_assert(sizeof(Raster3dgutBwdParams) == 36 * 8 + 12 * 4,
+static_assert(sizeof(Raster3dgutBwdParams) == 37 * 8 + 12 * 4,
               "params layout must match the slang struct");
 
 // kDistType: the DistortionType's index. DN / RGB_DN need a rendered normal.
@@ -83,6 +84,22 @@ uint32_t raster_bwd_state_flags(
 }
 
 }  // namespace
+
+float* vkk::sb_buried(int64_t n) {
+    // Re-acquired each call, as a pool reset frees it. New memory is zeroed;
+    // FPBO keeps it zero after use.
+    static float* last = nullptr;
+    static int64_t cap = 0;
+    float* ptr = (float*)DevicePool::global().acquire_dynamic(
+        VramCategory::Splat, "vk.sb_buried",
+        (size_t)std::max(n, cap) * sizeof(float));
+    if (ptr != last || n > cap) {
+        cap = std::max(n, cap);
+        backend::memset_sync(ptr, 0, (size_t)cap * sizeof(float));
+        last = ptr;
+    }
+    return ptr;
+}
 
 /* API definition matching kernels/raster/RasterizationBwd.cuh */
 
@@ -197,6 +214,9 @@ std::tuple<
             accum_mode == DensifyAccumMode::Avg
                 ? o_accum_weight.data_ptr() + num_splats : nullptr);
         p.o_max_weight = vkk::or_fallback(max_weight.data_ptr());
+        p.o_sb_buried = vkk::or_fallback(vkk::g_sb_depth_weight > 0.0f
+            ? vkk::sb_buried(num_splats) : nullptr);
+        if (vkk::g_sb_depth_weight > 0.0f) p.state_flags |= 0x80000000u;
         p.max_weight_scale = max_weight_scale;
         p.kernel_cut = kernel_cut;
         p.I = I;
@@ -378,6 +398,9 @@ launch_raster_eval3d_bwd(
             accum_mode == DensifyAccumMode::Avg
                 ? o_accum_weight.data_ptr() + num_splats : nullptr);
         p.o_max_weight = vkk::or_fallback(max_weight.data_ptr());
+        p.o_sb_buried = vkk::or_fallback(vkk::g_sb_depth_weight > 0.0f
+            ? vkk::sb_buried(num_splats) : nullptr);
+        if (vkk::g_sb_depth_weight > 0.0f) p.state_flags |= 0x80000000u;
         p.max_weight_scale = max_weight_scale;
         p.v_viewmats = vkk::or_fallback(v_viewmats_buf.data_ptr());
         p.I = I;

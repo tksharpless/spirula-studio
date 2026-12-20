@@ -27,7 +27,7 @@ struct FpboParams {
         nq_opacities_bounds, nq_dc_bounds;
     uint64_t radii, densify_score, steps, visit_counters;
     uint64_t depth_states, depth_information, depth_centers, depth_cameras, depth_angular_bound;
-    uint64_t far_clusters, bg_bubbles, bubble_grid;
+    uint64_t far_clusters, bg_bubbles, bubble_grid, sb_buried;
     float depth_lr, depth_angular_lr;
     uint32_t has_depth, depth_photo, depth_relative, depth_has_bound;
     float lr_means, lr_quats, lr_scales, lr_opacs, lr_features_dc,
@@ -51,10 +51,10 @@ struct FpboParams {
     int32_t bg_count;
     float bg_weight, bg_cx, bg_cy, bg_cz, bg_lo, bg_hi, bg_near, bg_fp_ref;
     float bubble_weight, bubble_margin;
-    float sb_reg_weight, sb_beta_min;
-    uint32_t _pad0;
+    float sb_reg_weight, sb_beta_min, sb_color_weight, sb_color_white;
+    float sb_depth_weight;
 };
-static_assert(sizeof(FpboParams) == 56 * 8 + 24 * 4 + 32 * 4,
+static_assert(sizeof(FpboParams) == 57 * 8 + 24 * 4 + 34 * 4,
               "params layout must match the slang struct");
 
 using vkk::or_fallback;
@@ -230,6 +230,15 @@ void launch_fpbo_vk(
     p.bubble_margin = visit.bubble_margin;
     p.sb_reg_weight = visit.sb_reg_weight;
     p.sb_beta_min = visit.sb_beta_min;
+    p.sb_color_weight = visit.sb_color_weight;
+    p.sb_color_white = visit.sb_color_white;
+    // Off after on: the raster backward gathered this step, so clear it.
+    if (visit.sb_depth_weight <= 0.0f && vkk::g_sb_depth_weight > 0.0f)
+        backend::memset_sync(vkk::sb_buried(N), 0, (size_t)N * sizeof(float));
+    vkk::g_sb_depth_weight = visit.sb_depth_weight;
+    p.sb_depth_weight = visit.sb_depth_weight;
+    p.sb_buried = or_fallback(visit.sb_depth_weight > 0.0f
+        ? (uint64_t)vkk::sb_buried(N) : 0);
     p.depth_states = vkk::or_fallback(depth.states);
     p.depth_information = vkk::or_fallback(depth.information);
     p.depth_centers = vkk::or_fallback(depth.centers);

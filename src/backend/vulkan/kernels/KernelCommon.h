@@ -320,4 +320,10 @@ inline PackedCameraRanges build_packed_camera_ranges(
     return out;
 }
 
+// Lobe-depth penalty hand-off: the raster backward adds each splat's sum of
+// alpha * T * (1 - T) into sb_buried(N); FPBO reads and clears it. FPBO sets
+// the weight, so the raster backward starts gathering a step later.
+float* sb_buried(int64_t n);
+inline float g_sb_depth_weight = 0.0f;
+
 }  // namespace vkk

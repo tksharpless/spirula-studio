@@ -113,6 +113,7 @@ struct FpboParams {
     float4* far_clusters;  // far_opacity_weight's (far_count)
     float4* bg_bubbles;    // bg_class_weight's (bg_count)
     float* bubble_grid;    // bubble_opacity_weight's (null when off)
+    float* sb_buried;      // raster backward's sum of w * (1 - T)
     float depth_lr, depth_angular_lr;
     uint has_depth, depth_photo, depth_relative, depth_has_bound;
     float lr_means;
@@ -156,8 +157,8 @@ struct FpboParams {
     float bg_cx, bg_cy, bg_cz;
     float bg_lo, bg_hi, bg_near, bg_fp_ref;
     float bubble_weight, bubble_margin;
-    float sb_reg_weight, sb_beta_min;
-    uint32_t _pad0;
+    float sb_reg_weight, sb_beta_min, sb_color_weight, sb_color_white;
+    float sb_depth_weight;  // lobe-depth penalty, per unit of sb_buried
 };
 
 [ForceInline]
@@ -181,6 +182,46 @@ void _fp_emit_cell(uint c, uint st, uint vv, uint* wp_s, uint* wp_v,
 // Non-SH attribute Adam-state IO + clamped sqrt helpers live in
 // optim_quant.slang (oq_state_read / oq_accum_us / oq_state_encode /
 // oq_sqrt3 / oq_sqrt4), shared with optim_geometry.slang.
+
+[ForceInline]
+float3 _fp_row_load(ColorRow r, int j) {
+    if (kShValueBits == 8) return color_row_load<8>(r, j);
+    if (kShValueBits == 16) return color_row_load<16>(r, j);
+    return color_row_load<0>(r, j);
+}
+
+// Lobe-depth penalty: lobe light a splat sends from behind others costs its
+// blend weight times the opacity in front (sb_buried). Only the amplitudes
+// take the gradient, seen from the first camera; the entry is then cleared.
+[ForceInline]
+void _fpbo_sb_depth<D : ICameraDistortion>(FpboParams p, PbSplat s, uint gid,
+                                          int cid_0, int cid_1, ColorRow row,
+                                          inout PbGrads g) {
+    const float bw = p.sb_buried[gid];
+    if (!(bw > 0.0f)) return;
+    p.sb_buried[gid] = 0.0f;
+    for (int cid_t = cid_0; cid_t < cid_1; ++cid_t) {
+        int idx = (kPacked != 0) ? cid_t : cid_t * int(p.N) + int(gid);
+        int cid = (kPacked != 0) ? p.camera_ids[idx] : cid_t;
+        if (aabb16_is_empty(p.aabb[idx]))
+            continue;
+        PbCamera<D> c = pb_load_camera<D>(p.viewmats, p.intrins,
+                                          p.dist_coeffs, uint(cid));
+        const float3 dir = normalize(
+            mean_viewmat_to_unnormalized_viewdir(s.mean, c.R, c.t));
+        const float k = p.sb_depth_weight * bw /
+                        (3.0f * float(p.width) * float(p.height));
+        for (int l = 0; l < kSbLobes; ++l) {
+            const float3 rgb = _fp_row_load(row, int(p.sb_base) + 2 * l);
+            const float3 tpb = _fp_row_load(row, int(p.sb_base) + 2 * l + 1);
+            const float d = dot(dir, sb_axis(tpb.x, tpb.y));
+            if (d > 0.0f)
+                g.v_sb[2 * l] += (k * pow(d, 4.0f * exp(tpb.z))) *
+                                 sb_softplus3_grad(rgb);
+        }
+        return;
+    }
+}
 
 // The per-splat camera loop, generic over the two projection spec axes so the
 // entry point folds them once (its block reduces stay outside).
@@ -230,6 +271,8 @@ void _fpbo_camera_loop<let cam : CameraModelType, D : ICameraDistortion>(
                                     : scr2_rgb(scr2_row(p.vs_screen, idx));
         pb_color_vjp<D>(s, c, row, int(p.sb_base), v_rgb, g);
     }
+    if (kSbLobes > 0 && p.sb_depth_weight > 0.0f)
+        _fpbo_sb_depth<D>(p, s, gid, cid_0, cid_1, row, g);
 }
 
 #define _fpbo_call(M, D) \
@@ -700,14 +743,20 @@ void fpbo(uint3 wg: SV_GroupID, uint tid: SV_GroupThreadID,
             sh_g2[i] = g2;
         }
         const int sb_c0 = 3 * int(p.sb_base);
+        const float3 base_rgb = max(kSh0 * s.dc + float3(0.5f), float3(0.0f));
         // A lobe's six cells unrolled: 2-5% faster than one flat loop.
         for (int l = 0; l < kSbLobes; ++l) {
+            float sb_w = p.sb_reg_weight;
+            if (p.sb_color_weight > 0.0f)
+                sb_w += p.sb_color_weight * sb_color_reg_scale(
+                    sb_softplus3(float3(sh_v[sb_c0 + 6 * l], sh_v[sb_c0 + 6 * l + 1], sh_v[sb_c0 + 6 * l + 2])),
+                    base_rgb, p.sb_color_white);
             [ForceUnroll]
             for (int i = 0; i < 6; i++) {
                 const int k = 6 * l + i;
                 const float x = sh_v[sb_c0 + k];
                 const float v = g.v_sb[k / 3][k % 3] +
-                                sb_amp_reg_grad(i, x, p.sb_reg_weight);
+                                sb_amp_reg_grad(i, x, sb_w);
                 float g1 =
                     kFpboBeta1 * sh_g1[sb_c0 + k] + (1.0f - kFpboBeta1) * v;
                 float g2 = kFpboBeta2 * sh_g2[sb_c0 + k] +
@@ -816,7 +865,18 @@ void fpbo(uint3 wg: SV_GroupID, uint tid: SV_GroupThreadID,
                     mm.w = max(mm.w, us.y);
                 }
             }
+            const float3 base_rgb = max(kSh0 * s.dc + float3(0.5f), float3(0.0f));
             for (int l = 0; l < kSbLobes; ++l) {
+                float sb_w = p.sb_reg_weight;
+                if (p.sb_color_weight > 0.0f) {
+                    float3 amp;
+                    [ForceUnroll]
+                    for (int ch = 0; ch < 3; ch++)
+                        amp[ch] = qtensor_decode_v<16>(p.sh_value_packed,
+                            sh_cell_at_w(sh_base, sb_c0 + 6 * l + ch, shq.pair_pitch), sh_value_old_mm);
+                    sb_w += p.sb_color_weight *
+                            sb_color_reg_scale(sb_softplus3(amp), base_rgb, p.sb_color_white);
+                }
                 [ForceUnroll]
                 for (int i = 0; i < 6; i++) {
                     const int k = 6 * l + i;
@@ -827,7 +887,7 @@ void fpbo(uint3 wg: SV_GroupID, uint tid: SV_GroupThreadID,
                     const float x = qtensor_decode_v<16>(
                         p.sh_value_packed, cell, sh_value_old_mm);
                     const float v = g.v_sb[k / 3][k % 3] +
-                                    sb_amp_reg_grad(i, x, p.sb_reg_weight);
+                                    sb_amp_reg_grad(i, x, sb_w);
                     float g1 = kFpboBeta1 * ab.x + (1.0f - kFpboBeta1) * v;
                     float g2 = kFpboBeta2 * ab.y + (1.0f - kFpboBeta2) * v * v;
                     const float x_new = sb_floor(i, x - lr_sb * g1 /

@@ -37,6 +37,8 @@ struct SplatVisitState {
     // Lobes: L2 on activated amplitudes, per splat over N; floor on the
     // sharpness cell (exponent 4 e^beta), -3e38 off.
     float     sb_reg_weight = 0.0f, sb_beta_min = -3.0e38f;
+    float     sb_color_weight = 0.0f, sb_color_white = 0.5f;
+    float     sb_depth_weight = 0.0f;
 };
 
 // Grid Bubble: header nx, ny, nz, cell edge, a 3x3 matrix and offset to cell indices,
