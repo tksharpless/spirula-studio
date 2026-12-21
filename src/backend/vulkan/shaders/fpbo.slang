@@ -158,7 +158,7 @@ struct FpboParams {
     float bg_lo, bg_hi, bg_near, bg_fp_ref;
     float bubble_weight, bubble_margin;
     float sb_reg_weight, sb_beta_min, sb_color_weight, sb_color_white;
-    float sb_depth_decay, sb_depth_power, _pad1;  // lobe-depth decay
+    float sb_depth_decay, _pad1, _pad2;  // lobe-depth decay rate
 };
 
 [ForceInline]
@@ -184,14 +184,14 @@ void _fp_emit_cell(uint c, uint st, uint vv, uint* wp_s, uint* wp_v,
 // oq_sqrt3 / oq_sqrt4), shared with optim_geometry.slang.
 
 // Lobe-depth decay: the share of a lobe's amplitude kept this step,
-// 1 - rate * b^power for b its blend-weighted opacity in front. Clears the entry.
+// 1 - rate * b for b its blend-weighted opacity in front. Clears the entry.
 [ForceInline]
 float _fpbo_sb_keep(FpboParams p, uint gid) {
     const float bw = p.sb_buried[2 * gid], w = p.sb_buried[2 * gid + 1];
     if (!(w > 0.0f)) return 1.0f;
     p.sb_buried[2 * gid] = 0.0f;
     p.sb_buried[2 * gid + 1] = 0.0f;
-    return 1.0f - p.sb_depth_decay * pow(saturate(bw / w), p.sb_depth_power);
+    return 1.0f - p.sb_depth_decay * saturate(bw / w);
 }
 
 // Amplitude cell x with its softplus light scaled by keep.

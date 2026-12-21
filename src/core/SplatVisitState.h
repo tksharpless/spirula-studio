@@ -39,7 +39,6 @@ struct SplatVisitState {
     float     sb_reg_weight = 0.0f, sb_beta_min = -3.0e38f;
     float     sb_color_weight = 0.0f, sb_color_white = 0.5f;
     float     sb_depth_decay = 0.0f;
-    float     sb_depth_power = 1.0f;
 };
 
 // Grid Bubble: header nx, ny, nz, cell edge, a 3x3 matrix and offset to cell indices,

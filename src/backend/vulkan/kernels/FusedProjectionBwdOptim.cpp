@@ -52,7 +52,7 @@ struct FpboParams {
     float bg_weight, bg_cx, bg_cy, bg_cz, bg_lo, bg_hi, bg_near, bg_fp_ref;
     float bubble_weight, bubble_margin;
     float sb_reg_weight, sb_beta_min, sb_color_weight, sb_color_white;
-    float sb_depth_decay, sb_depth_power, _pad1;
+    float sb_depth_decay, _pad1, _pad2;
 };
 static_assert(sizeof(FpboParams) == 57 * 8 + 24 * 4 + 36 * 4,
               "params layout must match the slang struct");
@@ -237,7 +237,6 @@ void launch_fpbo_vk(
         backend::memset_sync(vkk::sb_buried(N), 0, (size_t)N * 2 * sizeof(float));
     vkk::g_sb_depth_decay = visit.sb_depth_decay;
     p.sb_depth_decay = visit.sb_depth_decay;
-    p.sb_depth_power = visit.sb_depth_power;
     p.sb_buried = or_fallback(visit.sb_depth_decay > 0.0f
         ? (uint64_t)vkk::sb_buried(N) : 0);
     p.depth_states = vkk::or_fallback(depth.states);

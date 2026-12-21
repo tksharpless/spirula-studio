@@ -130,7 +130,6 @@ struct OptimConfig {
     float sb_color_weight              = 0.0f;  // lobe-colour penalty; 0 off
     float sb_color_white               = 0.5f;  // its whiteness weighting, 0..1
     float sb_depth_decay              = 0.0f;  // lobe decay per step when fully hidden; 0 off
-    float sb_depth_power              = 1.0f;  // decay goes as hidden fraction ^ this
     // Opacity penalty past the cameras: 0 up to far_opacity_near, full at
     // far_opacity_far, both in multiples of the cameras' spread.
     float far_opacity_reg_weight       = 0.0f;

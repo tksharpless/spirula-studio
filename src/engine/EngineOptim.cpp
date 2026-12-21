@@ -787,7 +787,6 @@ void engine_fused_proj_bwd_optim_step(int step, const OptimConfig& cfg) {
     visit.sb_color_weight = 2.0f * cfg.sb_color_weight / (float)(3 * N);
     visit.sb_color_white = std::clamp(cfg.sb_color_white, 0.0f, 1.0f);
     visit.sb_depth_decay = std::clamp(cfg.sb_depth_decay, 0.0f, 1.0f);
-    visit.sb_depth_power = std::max(cfg.sb_depth_power, 0.01f);
     if (cfg.sb_min_exponent > 0.0f)
         visit.sb_beta_min = std::log(cfg.sb_min_exponent / 4.0f);
 
