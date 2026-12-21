@@ -92,10 +92,10 @@ float* vkk::sb_buried(int64_t n) {
     static int64_t cap = 0;
     float* ptr = (float*)DevicePool::global().acquire_dynamic(
         VramCategory::Splat, "vk.sb_buried",
-        (size_t)std::max(n, cap) * sizeof(float));
+        (size_t)std::max(n, cap) * 2 * sizeof(float));
     if (ptr != last || n > cap) {
         cap = std::max(n, cap);
-        backend::memset_sync(ptr, 0, (size_t)cap * sizeof(float));
+        backend::memset_sync(ptr, 0, (size_t)cap * 2 * sizeof(float));
         last = ptr;
     }
     return ptr;
@@ -214,9 +214,9 @@ std::tuple<
             accum_mode == DensifyAccumMode::Avg
                 ? o_accum_weight.data_ptr() + num_splats : nullptr);
         p.o_max_weight = vkk::or_fallback(max_weight.data_ptr());
-        p.o_sb_buried = vkk::or_fallback(vkk::g_sb_depth_weight > 0.0f
+        p.o_sb_buried = vkk::or_fallback(vkk::g_sb_depth_decay > 0.0f
             ? vkk::sb_buried(num_splats) : nullptr);
-        if (vkk::g_sb_depth_weight > 0.0f) p.state_flags |= 0x80000000u;
+        if (vkk::g_sb_depth_decay > 0.0f) p.state_flags |= 0x80000000u;
         p.max_weight_scale = max_weight_scale;
         p.kernel_cut = kernel_cut;
         p.I = I;
@@ -398,9 +398,9 @@ launch_raster_eval3d_bwd(
             accum_mode == DensifyAccumMode::Avg
                 ? o_accum_weight.data_ptr() + num_splats : nullptr);
         p.o_max_weight = vkk::or_fallback(max_weight.data_ptr());
-        p.o_sb_buried = vkk::or_fallback(vkk::g_sb_depth_weight > 0.0f
+        p.o_sb_buried = vkk::or_fallback(vkk::g_sb_depth_decay > 0.0f
             ? vkk::sb_buried(num_splats) : nullptr);
-        if (vkk::g_sb_depth_weight > 0.0f) p.state_flags |= 0x80000000u;
+        if (vkk::g_sb_depth_decay > 0.0f) p.state_flags |= 0x80000000u;
         p.max_weight_scale = max_weight_scale;
         p.v_viewmats = vkk::or_fallback(v_viewmats_buf.data_ptr());
         p.I = I;

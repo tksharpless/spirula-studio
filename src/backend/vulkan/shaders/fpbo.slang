@@ -113,7 +113,7 @@ struct FpboParams {
     float4* far_clusters;  // far_opacity_weight's (far_count)
     float4* bg_bubbles;    // bg_class_weight's (bg_count)
     float* bubble_grid;    // bubble_opacity_weight's (null when off)
-    float* sb_buried;      // raster backward's sum of w * (1 - T)
+    float* sb_buried;      // raster backward's sums of w * (1 - T) and w
     float depth_lr, depth_angular_lr;
     uint has_depth, depth_photo, depth_relative, depth_has_bound;
     float lr_means;
@@ -158,7 +158,7 @@ struct FpboParams {
     float bg_lo, bg_hi, bg_near, bg_fp_ref;
     float bubble_weight, bubble_margin;
     float sb_reg_weight, sb_beta_min, sb_color_weight, sb_color_white;
-    float sb_depth_weight;  // lobe-depth penalty, per unit of sb_buried
+    float sb_depth_decay, sb_depth_power, _pad1;  // lobe-depth decay
 };
 
 [ForceInline]
@@ -183,44 +183,23 @@ void _fp_emit_cell(uint c, uint st, uint vv, uint* wp_s, uint* wp_v,
 // optim_quant.slang (oq_state_read / oq_accum_us / oq_state_encode /
 // oq_sqrt3 / oq_sqrt4), shared with optim_geometry.slang.
 
+// Lobe-depth decay: the share of a lobe's amplitude kept this step,
+// 1 - rate * b^power for b its blend-weighted opacity in front. Clears the entry.
 [ForceInline]
-float3 _fp_row_load(ColorRow r, int j) {
-    if (kShValueBits == 8) return color_row_load<8>(r, j);
-    if (kShValueBits == 16) return color_row_load<16>(r, j);
-    return color_row_load<0>(r, j);
+float _fpbo_sb_keep(FpboParams p, uint gid) {
+    const float bw = p.sb_buried[2 * gid], w = p.sb_buried[2 * gid + 1];
+    if (!(w > 0.0f)) return 1.0f;
+    p.sb_buried[2 * gid] = 0.0f;
+    p.sb_buried[2 * gid + 1] = 0.0f;
+    return 1.0f - p.sb_depth_decay * pow(saturate(bw / w), p.sb_depth_power);
 }
 
-// Lobe-depth penalty: lobe light a splat sends from behind others costs its
-// blend weight times the opacity in front (sb_buried). Only the amplitudes
-// take the gradient, seen from the first camera; the entry is then cleared.
+// Amplitude cell x with its softplus light scaled by keep.
 [ForceInline]
-void _fpbo_sb_depth<D : ICameraDistortion>(FpboParams p, PbSplat s, uint gid,
-                                          int cid_0, int cid_1, ColorRow row,
-                                          inout PbGrads g) {
-    const float bw = p.sb_buried[gid];
-    if (!(bw > 0.0f)) return;
-    p.sb_buried[gid] = 0.0f;
-    for (int cid_t = cid_0; cid_t < cid_1; ++cid_t) {
-        int idx = (kPacked != 0) ? cid_t : cid_t * int(p.N) + int(gid);
-        int cid = (kPacked != 0) ? p.camera_ids[idx] : cid_t;
-        if (aabb16_is_empty(p.aabb[idx]))
-            continue;
-        PbCamera<D> c = pb_load_camera<D>(p.viewmats, p.intrins,
-                                          p.dist_coeffs, uint(cid));
-        const float3 dir = normalize(
-            mean_viewmat_to_unnormalized_viewdir(s.mean, c.R, c.t));
-        const float k = p.sb_depth_weight * bw /
-                        (3.0f * float(p.width) * float(p.height));
-        for (int l = 0; l < kSbLobes; ++l) {
-            const float3 rgb = _fp_row_load(row, int(p.sb_base) + 2 * l);
-            const float3 tpb = _fp_row_load(row, int(p.sb_base) + 2 * l + 1);
-            const float d = dot(dir, sb_axis(tpb.x, tpb.y));
-            if (d > 0.0f)
-                g.v_sb[2 * l] += (k * pow(d, 4.0f * exp(tpb.z))) *
-                                 sb_softplus3_grad(rgb);
-        }
-        return;
-    }
+float _fpbo_sb_decay(int i, float x, float keep) {
+    if (i >= 3 || keep >= 1.0f) return x;
+    const float y = max(keep * sb_softplus(x), 1e-6f);
+    return y + log(max(1.0f - exp(-kSbSoftplusBeta * y), 1e-30f)) / kSbSoftplusBeta;
 }
 
 // The per-splat camera loop, generic over the two projection spec axes so the
@@ -271,8 +250,6 @@ void _fpbo_camera_loop<let cam : CameraModelType, D : ICameraDistortion>(
                                     : scr2_rgb(scr2_row(p.vs_screen, idx));
         pb_color_vjp<D>(s, c, row, int(p.sb_base), v_rgb, g);
     }
-    if (kSbLobes > 0 && p.sb_depth_weight > 0.0f)
-        _fpbo_sb_depth<D>(p, s, gid, cid_0, cid_1, row, g);
 }
 
 #define _fpbo_call(M, D) \
@@ -677,6 +654,8 @@ void fpbo(uint3 wg: SV_GroupID, uint tid: SV_GroupThreadID,
     float lr_sh = p.lr_features_sh * ibc1;
     float lr_sb = p.lr_features_sb * ibc1;
     const float reg_weight = p.sh_reg_weight;  // per coefficient, as fused_adam_step
+    const float sb_keep = (kSbLobes > 0 && p.sb_depth_decay > 0.0f && inside)
+                              ? _fpbo_sb_keep(p, gid) : 1.0f;
 
     // Per-channel DC color + clip radius for the trust-region SH update.
     float3 c_dc = float3(0.0f);
@@ -761,9 +740,9 @@ void fpbo(uint3 wg: SV_GroupID, uint tid: SV_GroupThreadID,
                     kFpboBeta1 * sh_g1[sb_c0 + k] + (1.0f - kFpboBeta1) * v;
                 float g2 = kFpboBeta2 * sh_g2[sb_c0 + k] +
                            (1.0f - kFpboBeta2) * v * v;
-                sh_v[sb_c0 + k] = sb_floor(i,
+                sh_v[sb_c0 + k] = _fpbo_sb_decay(i, sb_floor(i,
                     x - lr_sb * g1 / (sqrt(max(g2 * ibc2, 0.0f)) + kFpboEps),
-                    p.sb_beta_min);
+                    p.sb_beta_min), sb_keep);
                 sh_g1[sb_c0 + k] = g1;
                 sh_g2[sb_c0 + k] = g2;
             }
@@ -890,8 +869,8 @@ void fpbo(uint3 wg: SV_GroupID, uint tid: SV_GroupThreadID,
                                     sb_amp_reg_grad(i, x, sb_w);
                     float g1 = kFpboBeta1 * ab.x + (1.0f - kFpboBeta1) * v;
                     float g2 = kFpboBeta2 * ab.y + (1.0f - kFpboBeta2) * v * v;
-                    const float x_new = sb_floor(i, x - lr_sb * g1 /
-                        (sqrt(max(g2 * ibc2, 0.0f)) + kFpboEps), p.sb_beta_min);
+                    const float x_new = _fpbo_sb_decay(i, sb_floor(i, x - lr_sb * g1 /
+                        (sqrt(max(g2 * ibc2, 0.0f)) + kFpboEps), p.sb_beta_min), sb_keep);
                     float2 us = qadam_g1g2_to_us(g1, g2);
                     u_sb_vals[k / 3][k % 3] = us.x;
                     s_sb_vals[k / 3][k % 3] = us.y;
