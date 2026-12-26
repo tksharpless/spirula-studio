@@ -337,6 +337,7 @@ inline bool train_choice_valid(const std::string& value, const char* choices) {
     X(float, max_gauss_ratio, 10.0f, "shape", "advanced", "")                \
     X(float, dc_reg, 0.001f, "shape", "basic", "")                           \
     X(float, sh_reg, 0.025f, "shape", "basic", "")                            \
+    X(float, sb_reg, 0.025f, "shape", "basic", "")                           \
     X(float, overexposure_reg, 0.0f, "shape", "advanced", "")                \
     X(float, quat_norm_reg, 0.01f, "shape", "advanced", "")                  \
                                                                              \
@@ -401,7 +402,9 @@ inline bool train_choice_valid(const std::string& value, const char* choices) {
                                                                              \
     /* ==== perf -- speed and memory; none of these change the result ==== */\
     X(std::string, cache_images, "disk", "perf", "basic", "cpu|disk")        \
-    X(int, max_batch_per_epoch, 800, "perf", "basic", "")                    \
+    X(int, train_batch_size, 0, "perf", "basic", "")                         \
+    X(float, batch_reference, 800.0f, "perf", "advanced", "")                \
+    X(float, batch_exponent, 1.0f, "perf", "advanced", "")                   \
     X(float, min_renders_per_refine, 0.0f, "perf", "basic", "")              \
     X(float, render_quantile, 0.1f, "perf", "advanced", "")                  \
     X(int, max_train_batch_size, -1, "perf", "advanced", "")                 \
@@ -425,6 +428,8 @@ inline bool train_choice_valid(const std::string& value, const char* choices) {
     X(float, features_sh_lr, 0.00025f, "rates", "basic", "")                 \
     X(bool, sh_relative_step, true, "rates", "advanced", "")                 \
     X(float, features_sb_lr, 0.0025f, "rates", "basic", "")                  \
+    X(float, late_lr_scale, 0.1f, "rates", "advanced", "")                   \
+    X(float, late_lr_start, 0.85f, "rates", "advanced", "")                  \
     X(float, background_dc_lr, 0.0025f, "rates", "advanced", "")             \
     X(float, background_sh_lr, 0.0005f, "rates", "advanced", "")             \
     X(float, background_sv_color_lr, 0.001f, "rates", "expert", "")          \
@@ -527,6 +532,8 @@ inline bool train_apply_preset(TrainConfig& c, const std::string& name) {
         c.depth_distortion_reg = 0.01f;
         // c.rgb_distortion_reg = 0.01f;
         c.erank_reg = 0.05f;
+        c.projective_depth_lr = 0.0f;
+        c.projective_depth_lr_final = 0.0f;
         return true;
     }
     if (name == "hdr") {
@@ -695,6 +702,8 @@ inline void train_resolve_macros(TrainConfig& c,
             &TrainConfig::rgb_distortion_reg);
     restore("floater_suppression", "sh_reg",
             &TrainConfig::sh_reg);
+    restore("floater_suppression", "sb_reg",
+            &TrainConfig::sb_reg);
     restore("floater_suppression", "max_screen_size",
             &TrainConfig::max_screen_size);
     restore("floater_suppression", "max_screen_size_clip_hardness",
@@ -709,6 +718,7 @@ inline void train_resolve_macros(TrainConfig& c,
         put("rgb_distortion_reg", c.rgb_distortion_reg,
             strong ? 0.1f : moderate ? 0.05f : 0.01f);
         put("sh_reg", c.sh_reg, strong ? 0.15f : moderate ? 0.1f : 0.067f);  // above the 0.04 default
+        put("sb_reg", c.sb_reg, strong ? 0.15f : moderate ? 0.1f : 0.067f);
         put("max_screen_size", c.max_screen_size, strong || moderate ? 0.1f : 0.2f);
         put("max_screen_size_clip_hardness", c.max_screen_size_clip_hardness, strong || moderate ? 1.1f : 1.25f);
     }

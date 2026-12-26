@@ -16,6 +16,7 @@ the detail.
 | [notes/rename-and-i18n-plan.md](notes/rename-and-i18n-plan.md) | the Spirula Studio rename, 13-locale localization, and retiring the Python client |
 | [notes/pose-normalization.md](notes/pose-normalization.md) | orientation/centering: what the native parser implements, and the kept reference for what it doesn't |
 | [notes/compare-view.md](notes/compare-view.md) | showing several models at once: engine scene slots, the shared navigation frame |
+| [notes/cloud-registration.md](notes/cloud-registration.md) | placing one model onto another with no initial guess: search, refinement, when it refuses |
 | [notes/2dgs.md](notes/2dgs.md) | the 2DGS surfel primitive: how it rides the eval3d path and 3DGS storage, the fragment, the preset weights and the measurements behind them |
 | [notes/mesh-field.md](notes/mesh-field.md) | the meshing field: the per-pixel depth profile, how the cameras' views are fused, the density term, sealing free space no camera connects to; what was tried |
 | [notes/tsdf.md](notes/tsdf.md) | TSDF meshing: adaptive fusion over the splat samples, the uniform-grid volume of the 2DGS paper, and how each compares with the opacity field |
@@ -24,6 +25,7 @@ the detail.
 | [notes/spherical-beta.md](notes/spherical-beta.md) | spherical-beta lobes: the colour row they share with SH, training, rotation, the PLY layout, results |
 | [notes/spherical-voronoi-skybox.md](notes/spherical-voronoi-skybox.md) | the spherical Voronoi skybox: the function, its seed and rates, the tile-culled kernels, speed against the SH skybox |
 | [notes/s-cielab.md](notes/s-cielab.md) | the S-CIELAB alternative to SSIM: colour pipeline, blur radii, the `auto` densification map |
+| [notes/batch-size.md](notes/batch-size.md) | images per step: the rule on the image count, the measurements behind it, the late rate drop, what did not work |
 | [notes/pca-reg.md](notes/pca-reg.md) | the local-PCA surface regularizer (PCAsplat): its terms, the six ways of finding neighbours, and what each costs |
 | [notes/flip.md](notes/flip.md) | the FLIP alternative: the viewing distance that makes its filters 11x11, where it departs from the reference, its two densification maps |
 | [notes/calib-warp.md](notes/calib-warp.md) | a per-image smooth warp of the ground truth that absorbs calibration residual, its Gauss-Newton fit, the aligned eval metrics (`al_`, `alcc_`), results and what was dropped |
